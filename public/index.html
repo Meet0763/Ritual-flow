@@ -1,0 +1,489 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#0f1012" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <title>RitualFlow</title>
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="manifest" href="/manifest.json" />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+<body>
+  <!-- Auth Gate -->
+  <main id="authView" class="auth-shell">
+    <section class="auth-card">
+      <div class="auth-brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+            <path d="M5 7h14M5 12h9M5 17h6" />
+            <circle cx="17.5" cy="17" r="2" fill="#f59e0b" stroke="none" />
+          </svg>
+        </span>
+        <div>
+          <h1>RitualFlow</h1>
+          <p class="muted">Private habit &amp; study workspace</p>
+        </div>
+      </div>
+
+      <div class="segmented" role="tablist">
+        <button id="tabLogin" class="seg-btn active" type="button" role="tab" aria-selected="true">Sign In</button>
+        <button id="tabRegister" class="seg-btn" type="button" role="tab" aria-selected="false">Create Account</button>
+      </div>
+
+      <form id="authForm" class="stack" autocomplete="on">
+        <label class="field">
+          <span>Username</span>
+          <input id="authUsername" name="username" type="text" required minlength="3" maxlength="24" placeholder="alex" autocomplete="username" />
+        </label>
+
+        <div id="registerFields" class="stack hidden">
+          <div class="row-2">
+            <label class="field">
+              <span>Display Name</span>
+              <input id="authDisplayName" name="displayName" type="text" maxlength="40" placeholder="Alex" />
+            </label>
+            <label class="field">
+              <span>Initial / Icon</span>
+              <input id="authAvatar" name="avatar" type="text" maxlength="8" value="M" />
+            </label>
+          </div>
+        </div>
+
+        <label class="field">
+          <span>Password</span>
+          <input id="authPassword" name="password" type="password" required minlength="8" maxlength="128" placeholder="Min 8 characters" autocomplete="current-password" />
+        </label>
+
+        <p id="authError" class="error-box hidden" role="alert"></p>
+        <button id="authSubmitBtn" class="btn btn-primary full" type="submit">Sign In</button>
+      </form>
+    </section>
+  </main>
+
+  <!-- Main Workspace -->
+  <div id="appShell" class="app-shell hidden">
+    <!-- Left Navigation Rail (Desktop) -->
+    <aside class="sidebar" aria-label="Workspace navigation">
+      <div class="sidebar-brand">
+        <span class="brand-mark sm" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
+            <path d="M5 7h14M5 12h9M5 17h6" />
+            <circle cx="17.5" cy="17" r="2.2" fill="#f59e0b" stroke="none" />
+          </svg>
+        </span>
+        <strong class="brand-title">RitualFlow</strong>
+      </div>
+
+      <nav class="desktop-nav" aria-label="Primary">
+        <span class="nav-section-label">Track</span>
+        <button class="nav-tab active" data-tab="board" type="button">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="16" rx="2" />
+            <path d="M3 10h18M9 4v16" />
+          </svg>
+          <span>Board</span>
+        </button>
+        <button class="nav-tab" data-tab="calendar" type="button">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="5" width="18" height="16" rx="2" />
+            <path d="M16 3v4M8 3v4M3 10h18" />
+          </svg>
+          <span>Calendar</span>
+        </button>
+        <button class="nav-tab" data-tab="analytics" type="button">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M4 19V9M10 19V5M16 19v-7M22 19H2" />
+          </svg>
+          <span>Analytics</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <button id="installAppBtn" class="rail-action hidden" type="button">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
+          </svg>
+          <span>Install app</span>
+        </button>
+        <button id="openBackupsBtn" class="rail-action" type="button">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+            <path d="M3 3v5h5M12 7v5l3 2" />
+          </svg>
+          <span>Time Machine</span>
+        </button>
+        <div class="sidebar-account">
+          <span id="userBadge" class="user-badge"></span>
+          <button id="logoutBtn" class="btn-icon" type="button" title="Sign out" aria-label="Sign out">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9" />
+            </svg>
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Right Workspace Column -->
+    <div class="workspace">
+      <header class="topbar">
+        <div class="topbar-left">
+          <span class="mobile-brand">
+            <span class="brand-mark sm" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
+                <path d="M5 7h14M5 12h9M5 17h6" />
+                <circle cx="17.5" cy="17" r="2.2" fill="#f59e0b" stroke="none" />
+              </svg>
+            </span>
+          </span>
+          <span id="activeViewLabel" class="topbar-crumb">Board</span>
+          <span id="syncStatus" class="pill pill-ok" title="Click to retry sync">Synced</span>
+        </div>
+
+        <!-- Compact Global Focus Timer Pill (mirrors minimal top-right utility bar) -->
+        <section id="pomoBar" class="pomo-bar" aria-label="Focus timer">
+          <div class="pomo-pill">
+            <span id="pomoPhaseBadge" class="pill pill-accent">Focus</span>
+            <span id="pomoDisplay" class="pomo-clock">50:00</span>
+            <button id="pomoStartBtn" class="btn btn-primary xs" type="button">Start</button>
+            <button id="pomoToggleConfigBtn" class="btn-icon xs" type="button" aria-expanded="false" aria-controls="pomoPopover" title="Timer settings" aria-label="Timer settings">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M6 9l6 6 6-6" />
+              </svg>
+            </button>
+          </div>
+          <div class="mobile-top-actions">
+            <button id="mobBackupsBtn" class="btn-icon" type="button" title="Time Machine" aria-label="Time Machine">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+                <path d="M3 3v5h5M12 7v5l3 2" />
+              </svg>
+            </button>
+            <button id="mobLogoutBtn" class="btn-icon" type="button" title="Sign out" aria-label="Sign out">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9" />
+              </svg>
+            </button>
+          </div>
+
+          <div id="pomoPopover" class="pomo-popover hidden" role="region" aria-label="Focus timer settings">
+            <div class="pomo-pop-head">
+              <div class="pomo-pop-meta">
+                <span class="muted sm-text">4-block cycle</span>
+                <div id="pomoCycles" class="pomo-cycles" title="4-Pomodoro cycle"></div>
+              </div>
+              <div class="toolbar-group">
+                <button id="pomoResetBtn" class="btn btn-ghost xs" type="button">Reset</button>
+                <button id="pomoSkipBtn" class="btn btn-ghost xs" type="button">Skip</button>
+              </div>
+            </div>
+            <div class="pomo-config">
+              <label class="field compact-field">
+                <span>Interval</span>
+                <select id="pomoPreset" aria-label="Pomodoro preset">
+                  <option value="25/5/15">Classic (25 / 5 / 15m)</option>
+                  <option value="50/10/20" selected>Deep Study (50 / 10 / 20m)</option>
+                  <option value="15/3/10">Quick Sprint (15 / 3 / 10m)</option>
+                </select>
+              </label>
+              <label class="field compact-field">
+                <span>Auto-log habit</span>
+                <select id="pomoHabitSelect" aria-label="Auto-log habit"></select>
+              </label>
+              <label class="field compact-field">
+                <span>Target goal</span>
+                <select id="pomoGoalSelect" aria-label="Target calendar goal"></select>
+              </label>
+              <label class="inline-check">
+                <input id="pomoAutoStart" type="checkbox" />
+                <span>Auto-start next block</span>
+              </label>
+            </div>
+          </div>
+        </section>
+      </header>
+
+      <main class="container">
+        <!-- Board View -->
+        <section id="view-board" class="view-section">
+          <div class="page-head">
+            <div>
+              <h1 class="page-title">Habits</h1>
+              <p id="weekSubtitle" class="page-subtitle muted"></p>
+            </div>
+            <div class="page-actions">
+              <select id="routineFilter" class="control-sm" aria-label="Filter by routine">
+                <option value="all">All routines</option>
+                <option value="morning">Morning</option>
+                <option value="afternoon">Afternoon</option>
+                <option value="evening">Evening</option>
+                <option value="anytime">Anytime</option>
+              </select>
+              <button id="addHabitBtn" class="btn btn-primary sm" type="button">+ Add habit</button>
+            </div>
+          </div>
+
+          <div class="subbar">
+            <div class="week-stepper">
+              <button id="prevWeekBtn" class="btn-icon sm" type="button" title="Previous week" aria-label="Previous week">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6" /></svg>
+              </button>
+              <strong id="weekLabel" class="week-label"></strong>
+              <button id="nextWeekBtn" class="btn-icon sm" type="button" title="Next week" aria-label="Next week">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18l6-6-6-6" /></svg>
+              </button>
+              <button id="todayWeekBtn" class="btn btn-ghost xs" type="button">Today</button>
+            </div>
+            <span class="board-hint muted">Click log &middot; Shift+Click mini &middot; Alt+Click freeze</span>
+          </div>
+
+          <!-- Unified Ledger: Summary KPIs + Weekly Habit Grid -->
+          <div class="ledger">
+            <section id="kpiGrid" class="kpi-grid" aria-label="Summary metrics"></section>
+            <div id="boardContainer"></div>
+          </div>
+
+          <!-- Today's Agenda (Secondary flat section directly below the habits ledger) -->
+          <div id="commandCenter" class="ledger agenda-section"></div>
+        </section>
+
+        <!-- Calendar View -->
+        <section id="view-calendar" class="view-section hidden">
+          <div class="page-head">
+            <div>
+              <h1 class="page-title">Calendar</h1>
+              <p class="page-subtitle muted">Scheduled study and task goals</p>
+            </div>
+            <div class="page-actions">
+              <button id="rollOverdueBtn" class="btn btn-ghost sm" type="button">Roll overdue to today</button>
+              <button id="addGoalBtn" class="btn btn-primary sm" type="button">+ Add goal</button>
+            </div>
+          </div>
+
+          <div class="subbar">
+            <div class="week-stepper">
+              <button id="prevMonthBtn" class="btn-icon sm" type="button" aria-label="Previous month">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6" /></svg>
+              </button>
+              <strong id="monthLabel" class="week-label"></strong>
+              <button id="nextMonthBtn" class="btn-icon sm" type="button" aria-label="Next month">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18l6-6-6-6" /></svg>
+              </button>
+            </div>
+          </div>
+
+          <div id="mobileDateRibbon" class="mobile-only"></div>
+
+          <div class="calendar-layout ledger">
+            <div id="calendarGridWrap" class="cal-grid-wrap"></div>
+            <aside id="dayInspector" class="day-inspector"></aside>
+          </div>
+        </section>
+
+        <!-- Analytics View -->
+        <section id="view-analytics" class="view-section hidden">
+          <div class="page-head">
+            <div>
+              <h1 class="page-title">Analytics</h1>
+              <p class="page-subtitle muted">Consistency and focus over the last 180 days</p>
+            </div>
+          </div>
+
+          <div class="ledger">
+            <section id="analyticsKpiGrid" class="kpi-grid" aria-label="Analytics summary"></section>
+            <div class="heatmap-panel">
+              <div class="section-head">
+                <h3 class="ledger-title">Consistency heatmap</h3>
+                <div class="hm-legend" aria-hidden="true">
+                  <span>Less</span>
+                  <span class="hm-cell"></span>
+                  <span class="hm-cell hm-1"></span>
+                  <span class="hm-cell hm-2"></span>
+                  <span class="hm-cell hm-3"></span>
+                  <span class="hm-cell hm-4"></span>
+                  <span>More</span>
+                </div>
+              </div>
+              <div id="heatmapContainer" class="heatmap-wrap"></div>
+              <div class="heatmap-foot muted">Click any day to jump to that week on Board</div>
+            </div>
+          </div>
+
+          <div class="analytics-grid ledger">
+            <div class="analytics-pane">
+              <h3 class="ledger-title">Weekday reliability <span class="muted sm-text" style="font-weight:400;">(60d)</span></h3>
+              <div id="weekdayStatsContainer"></div>
+            </div>
+            <div class="analytics-pane">
+              <h3 class="ledger-title">Habit strength <span class="muted sm-text" style="font-weight:400;">(EMA)</span></h3>
+              <div id="habitStrengthList"></div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <!-- Mobile Bottom Nav -->
+    <nav id="mobileBottomNav" class="mobile-bottom-nav" aria-label="Mobile Navigation">
+      <button class="mob-nav-btn active" data-mob="board" type="button">
+        <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M3 10h18M9 4v16" /></svg>
+        <span>Board</span>
+      </button>
+      <button class="mob-nav-btn" data-mob="calendar" type="button">
+        <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2" /><path d="M16 3v4M8 3v4M3 10h18" /></svg>
+        <span>Calendar</span>
+      </button>
+      <button class="mob-nav-btn" data-mob="focus" type="button" id="mobFocusBtn">
+        <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="13" r="8" /><path d="M12 9v4l2.5 2M9 2h6" /></svg>
+        <span id="mobFocusLabel">Focus</span>
+      </button>
+      <button class="mob-nav-btn" data-mob="analytics" type="button">
+        <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19V9M10 19V5M16 19v-7M22 19H2" /></svg>
+        <span>Stats</span>
+      </button>
+      <button class="mob-nav-btn accent" data-mob="add" type="button">
+        <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+        <span>New</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Habit Modal -->
+  <div id="habitModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="habitModalTitle">Add Habit</h3>
+        <button class="btn-icon sm modal-close" data-close="habitModal" type="button" aria-label="Close">✕</button>
+      </div>
+      <form id="habitForm" class="stack">
+        <input id="habitIdInput" type="hidden" />
+        <div class="row-2">
+          <label class="field">
+            <span>Habit Name</span>
+            <input id="habitNameInput" type="text" required maxlength="60" placeholder="60m Deep Focus Session" />
+          </label>
+          <label class="field">
+            <span>Icon / Symbol</span>
+            <input id="habitEmojiInput" type="text" maxlength="6" value="·" />
+          </label>
+        </div>
+        <div class="row-3">
+          <label class="field">
+            <span>Daily Target</span>
+            <input id="habitDailyTarget" type="number" min="1" max="8" value="1" />
+          </label>
+          <label class="field">
+            <span>Weekly Goal (days)</span>
+            <input id="habitWeeklyGoal" type="number" min="1" max="7" value="6" />
+          </label>
+          <label class="field">
+            <span>Color</span>
+            <input id="habitColorInput" type="color" value="#22c55e" />
+          </label>
+        </div>
+        <div class="row-2">
+          <label class="field">
+            <span>Routine Slot</span>
+            <select id="habitRoutineInput">
+              <option value="anytime">Anytime</option>
+              <option value="morning">Morning</option>
+              <option value="afternoon">Afternoon</option>
+              <option value="evening">Evening</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Mini Floor (Low-Energy)</span>
+            <input id="habitMiniFloorInput" type="text" maxlength="60" placeholder="15m quick review" />
+          </label>
+        </div>
+        <div class="modal-actions">
+          <button id="deleteHabitBtn" class="btn btn-danger sm hidden" type="button">Delete</button>
+          <div class="spacer"></div>
+          <button class="btn btn-ghost sm" data-close="habitModal" type="button">Cancel</button>
+          <button class="btn btn-primary sm" type="submit">Save Habit</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Calendar Goal Modal -->
+  <div id="goalModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="goalModalTitle">Add Calendar Goal</h3>
+        <button class="btn-icon sm modal-close" data-close="goalModal" type="button" aria-label="Close">✕</button>
+      </div>
+      <form id="goalForm" class="stack">
+        <input id="goalIdInput" type="hidden" />
+        <label class="field">
+          <span>Goal Title</span>
+          <input id="goalTitleInput" type="text" required maxlength="100" placeholder="CNS Unit 4 Revision" />
+        </label>
+        <div class="row-2">
+          <label class="field">
+            <span>Category / Subject</span>
+            <input id="goalCategoryInput" type="text" maxlength="30" placeholder="Learning" value="Learning" />
+          </label>
+          <label class="field">
+            <span>Target Date</span>
+            <input id="goalDateInput" type="date" required />
+          </label>
+        </div>
+        <label class="field">
+          <span>Notes (optional)</span>
+          <textarea id="goalNotesInput" rows="2" maxlength="400" placeholder="Key topics or sub-tasks..."></textarea>
+        </label>
+        <div class="modal-actions">
+          <button id="deleteGoalBtn" class="btn btn-danger sm hidden" type="button">Delete</button>
+          <div class="spacer"></div>
+          <button class="btn btn-ghost sm" data-close="goalModal" type="button">Cancel</button>
+          <button class="btn btn-primary sm" type="submit">Save Goal</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Time Machine Backup Modal -->
+  <div id="backupModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card wide">
+      <div class="modal-head">
+        <h3>Time Machine &amp; Data Portability</h3>
+        <button class="btn-icon sm modal-close" data-close="backupModal" type="button" aria-label="Close">✕</button>
+      </div>
+      <div class="toolbar">
+        <button id="createSnapshotBtn" class="btn btn-primary sm" type="button">Take Snapshot Now</button>
+        <div class="toolbar-group">
+          <button id="exportJsonBtn" class="btn btn-ghost sm" type="button">Export JSON</button>
+          <label class="btn btn-ghost sm file-btn">
+            Import JSON
+            <input id="importJsonInput" type="file" accept="application/json" hidden />
+          </label>
+        </div>
+      </div>
+      <div id="backupList" class="backup-list"></div>
+    </div>
+  </div>
+
+  <!-- Version Conflict Modal (409 Optimistic Concurrency) -->
+  <div id="conflictModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>Sync Conflict Detected</h3>
+      </div>
+      <p class="muted">
+        Your account was updated from another device or tab while this window had unsaved changes.
+        Choose which version to keep:
+      </p>
+      <div class="modal-actions">
+        <button id="conflictUseServerBtn" class="btn btn-primary sm" type="button">Load Newer Server Data</button>
+        <button id="conflictForceLocalBtn" class="btn btn-danger sm" type="button">Overwrite With This Device</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+  <script type="module" src="/js/main.js"></script>
+</body>
+</html>

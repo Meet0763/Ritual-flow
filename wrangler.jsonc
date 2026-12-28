@@ -1,0 +1,28 @@
+{
+  "name": "ritualflow",
+  "main": "worker/index.js",
+  "compatibility_date": "2026-12-28",
+  "upload_source_maps": true,
+  "observability": {
+    "enabled": true,
+    "logs": { "enabled": true, "head_sampling_rate": 1 },
+    "traces": { "enabled": true, "head_sampling_rate": 0.05 },
+    "issues": { "enabled": true }
+  },
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*"]
+  },
+  "vars": {
+    "ALLOW_REGISTRATION": "true"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "ritualflow-db",
+      "database_id": "392676cf-c2c0-41ee-8ce2-7cc486627c2e",
+      "migrations_dir": "migrations"
+    }
+  ]
+}
