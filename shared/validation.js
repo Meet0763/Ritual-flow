@@ -3,6 +3,7 @@ export const PASSWORD_MIN_LEN = 8;
 export const PASSWORD_MAX_LEN = 128;
 export const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 export const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
+export const TIME_HM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 export const VALID_ROUTINES = new Set(['morning', 'afternoon', 'evening', 'anytime']);
 export const VALID_POMO_PRESETS = new Set(['25/5/15', '50/10/20', '15/3/10']);
 export const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -10,6 +11,7 @@ export const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 export const MAX_BACKUPS_PER_USER = 25;
 export const MAX_HABITS = 500;
 export const MAX_GOALS = 5000;
+export const MAX_DIARY_NOTES = 500;
 export const MAX_LOGS_PER_HABIT = 4000;
 export const MAX_JSON_BYTES = 2 * 1024 * 1024; // 2 MB
 export const AUTO_BACKUP_INTERVAL_MS = 15 * 60 * 1000; // 15 minutes
@@ -39,6 +41,7 @@ export function createDefaultState() {
   return {
     habits: [],
     calendarGoals: [],
+    diaryNotes: [],
     focusMinutesByDate: {},
     settings: { pomoPreset: '50/10/20', autoStartBreak: false }
   };
@@ -85,6 +88,7 @@ export function sanitizeIncomingState(raw, makeShortId) {
           dailyTarget: Number.isFinite(dailyTarget) ? Math.min(24, Math.max(1, Math.round(dailyTarget))) : 1,
           weeklyGoal: Number.isFinite(weeklyGoal) ? Math.min(7, Math.max(1, Math.round(weeklyGoal))) : 6,
           routine: VALID_ROUTINES.has(h.routine) ? h.routine : 'anytime',
+          time: typeof h.time === 'string' && TIME_HM_RE.test(h.time) ? h.time : '',
           miniFloor: typeof h.miniFloor === 'string' ? sliceCodePoints(h.miniFloor.trim(), 80) : '',
           archived: Boolean(h.archived),
           logs: cleanLogs
@@ -108,9 +112,29 @@ export function sanitizeIncomingState(raw, makeShortId) {
           title: typeof g.title === 'string' ? sliceCodePoints(g.title.trim(), 120) : 'Untitled Goal',
           category: typeof g.category === 'string' ? sliceCodePoints(g.category.trim(), 40) : 'Learning',
           date: typeof g.date === 'string' && DATE_KEY_RE.test(g.date) ? g.date : new Date().toISOString().slice(0, 10),
+          time: typeof g.time === 'string' && TIME_HM_RE.test(g.time) ? g.time : '',
           done: Boolean(g.done),
           notes: typeof g.notes === 'string' ? sliceCodePoints(g.notes.trim(), 500) : '',
           pomodoros: Number.isFinite(pomodoros) && pomodoros >= 0 ? Math.floor(pomodoros) : 0
+        };
+      });
+  }
+
+  if (state.diaryNotes !== undefined) {
+    if (!Array.isArray(state.diaryNotes)) {
+      return { error: 'Invalid state payload: diaryNotes must be an array.' };
+    }
+    state.diaryNotes = state.diaryNotes
+      .filter(isPlainObject)
+      .slice(0, MAX_DIARY_NOTES)
+      .map((n) => {
+        const rawId = typeof n.id === 'string' && n.id.length <= 64 ? n.id.trim() : '';
+        return {
+          id: rawId || makeShortId('note'),
+          date: typeof n.date === 'string' && DATE_KEY_RE.test(n.date) ? n.date : new Date().toISOString().slice(0, 10),
+          title: typeof n.title === 'string' ? sliceCodePoints(n.title.trim(), 80) : 'Untitled note',
+          body: typeof n.body === 'string' ? sliceCodePoints(n.body.trim(), 2000) : '',
+          createdAt: typeof n.createdAt === 'string' ? sliceCodePoints(n.createdAt, 40) : new Date().toISOString()
         };
       });
   }

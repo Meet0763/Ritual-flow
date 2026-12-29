@@ -304,6 +304,56 @@ describe('Cloudflare Worker + D1 Backend', () => {
     assert.equal((await call('/api/state', { cookie: newBobCookie })).status, 401);
   });
 
+  it('sanitizes diaryNotes and optional HH:MM time fields', async () => {
+    const reg = await call('/api/auth/register', {
+      method: 'POST',
+      headers: { 'CF-Connecting-IP': '203.0.113.55' },
+      body: { username: 'diary_tester', password: 'strong-password-123' }
+    });
+    assert.equal(reg.status, 201);
+    const cookie = extractCookie(reg);
+
+    const badNotes = await call('/api/state', {
+      method: 'PUT',
+      cookie,
+      body: { expectedVersion: 1, state: { diaryNotes: 'not-an-array' } }
+    });
+    assert.equal(badNotes.status, 400);
+
+    const save = await call('/api/state', {
+      method: 'PUT',
+      cookie,
+      body: {
+        expectedVersion: 1,
+        state: {
+          habits: [
+            { id: 'ht1', name: 'Timed Habit', time: '09:30' },
+            { id: 'ht2', name: 'Bad Time', time: '25:99' }
+          ],
+          calendarGoals: [
+            { id: 'gt1', title: 'Timed Goal', date: '2026-12-29', time: '14:15' },
+            { id: 'gt2', title: 'Bad Goal Time', date: '2026-12-29', time: '9am' }
+          ],
+          diaryNotes: [
+            { id: 'n1', date: '2026-12-29', title: '  Good note  ', body: 'Kept cleanly' },
+            { id: 'n2', date: 'invalid-date', title: 'X'.repeat(120), body: 'Trimmed title' }
+          ]
+        }
+      }
+    });
+    assert.equal(save.status, 200);
+
+    const loaded = await call('/api/state', { cookie });
+    assert.equal(loaded.data.state.habits[0].time, '09:30');
+    assert.equal(loaded.data.state.habits[1].time, '');
+    assert.equal(loaded.data.state.calendarGoals[0].time, '14:15');
+    assert.equal(loaded.data.state.calendarGoals[1].time, '');
+    assert.equal(loaded.data.state.diaryNotes.length, 2);
+    assert.equal(loaded.data.state.diaryNotes[0].title, 'Good note');
+    assert.match(loaded.data.state.diaryNotes[1].date, /^\d{4}-\d{2}-\d{2}$/);
+    assert.equal(loaded.data.state.diaryNotes[1].title.length, 80);
+  });
+
   it('enforces D1-backed registration rate limits', async () => {
     let lastStatus = 0;
     for (let i = 0; i < 12; i++) {

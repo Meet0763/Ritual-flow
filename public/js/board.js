@@ -1,4 +1,5 @@
 import { mutateState, notify, showToast, store } from './state.js';
+import { openGoalModal } from './calendar.js';
 import { startFocusForGoal } from './pomodoro.js';
 import {
   addDays,
@@ -6,7 +7,9 @@ import {
   calcStreak,
   escapeHtml,
   formatShortDate,
+  formatTime12h,
   getDayLabel,
+  getHabitCompletionRatio,
   getLogValue,
   getStartOfWeekMonday,
   isHabitDone,
@@ -18,14 +21,29 @@ import {
   uid
 } from './utils.js';
 
+const CHECK_SVG =
+  '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 5"/></svg>';
+const FREEZE_SVG =
+  '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M3 8h10"/></svg>';
+const PLUS_SVG =
+  '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
+
 function getWeekDays(weekStart) {
   return Array.from({ length: 7 }, (_, i) => addDays(weekStart, i));
 }
 
-const CHECK_SVG =
-  '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 5"/></svg>';
-const FREEZE_SVG =
-  '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M3 8h10"/></svg>';
+function getDailyHabitRate(activeHabits, dateKey) {
+  if (!activeHabits.length) return 0;
+  let sum = 0;
+  let count = 0;
+  for (const h of activeHabits) {
+    const r = getHabitCompletionRatio(h, dateKey);
+    if (r === null) continue;
+    sum += r;
+    count += 1;
+  }
+  return count ? Math.round((sum / count) * 100) : 0;
+}
 
 function getDayCellMeta(habit, dateKey) {
   const val = getLogValue(habit, dateKey);
@@ -71,112 +89,442 @@ function cycleHabitLog(habitId, dateKey, mode = 'step') {
   });
 }
 
-function renderKPIs() {
-  const container = document.getElementById('kpiGrid');
-  if (!container) return;
+function slotFromTime(timeStr, fallback = 'anytime') {
+  if (!timeStr || !/^\d{2}:\d{2}$/.test(timeStr)) return fallback;
+  const hour = Number(timeStr.slice(0, 2));
+  if (hour < 12) return 'morning';
+  if (hour < 17) return 'afternoon';
+  return 'evening';
+}
 
-  const today = toDateKey();
-  const activeHabits = store.state.habits.filter((h) => !h.archived);
-  const doneToday = activeHabits.filter((h) => isHabitDone(h, today) || isHabitMini(h, today)).length;
-  const bestStreak = activeHabits.reduce((max, h) => Math.max(max, calcStreak(h, today)), 0);
+function renderLeftRail(activeHabits, today) {
+  const diaryCountEl = document.getElementById('diaryPromoCount');
+  if (diaryCountEl) {
+    const count = (store.state.diaryNotes || []).length;
+    diaryCountEl.textContent = `${count} note${count === 1 ? '' : 's'}`;
+  }
 
-  const weekDays = getWeekDays(getStartOfWeekMonday(today));
-  const todayMins = Number(store.state.focusMinutesByDate[today] || 0);
-  const weekMins = weekDays.reduce((sum, d) => sum + Number(store.state.focusMinutesByDate[d] || 0), 0);
+  const overdueTitle = document.getElementById('overduePromoTitle');
+  const overdueSub = document.getElementById('overduePromoSub');
+  if (overdueTitle && overdueSub) {
+    const overdue = store.state.calendarGoals.filter((g) => !g.done && g.date < today).length;
+    const openToday = store.state.calendarGoals.filter((g) => !g.done && g.date === today).length;
+    if (overdue > 0) {
+      overdueTitle.textContent = `${overdue} Overdue`;
+      overdueSub.textContent = 'Click to roll to today';
+    } else if (openToday > 0) {
+      overdueTitle.textContent = `${openToday} Due today`;
+      overdueSub.textContent = 'Open calendar tasks';
+    } else {
+      overdueTitle.textContent = 'All caught up';
+      overdueSub.textContent = 'No overdue tasks';
+    }
+  }
 
-  const openDue = store.state.calendarGoals.filter((g) => !g.done && g.date <= today);
-  const overdueCount = openDue.filter((g) => g.date < today).length;
+  const rateEl = document.getElementById('homeRateValue');
+  const barsEl = document.getElementById('homeRateBars');
+  if (rateEl && barsEl) {
+    const last7 = Array.from({ length: 7 }, (_, i) => addDays(today, i - 6));
+    const pcts = last7.map((d) => getDailyHabitRate(activeHabits, d));
+    const avg = activeHabits.length ? Math.round(pcts.reduce((a, b) => a + b, 0) / 7) : 0;
+    rateEl.textContent = `${avg}%`;
 
-  container.innerHTML = `
-    <div class="kpi-card">
-      <div class="kpi-value">${doneToday} / ${activeHabits.length}</div>
-      <div class="kpi-label">Done today</div>
-      <div class="kpi-sub">${activeHabits.length ? Math.round((doneToday / activeHabits.length) * 100) : 0}% completion</div>
-    </div>
-    <div class="kpi-card">
-      <div class="kpi-value">${(weekMins / 60).toFixed(1)}h</div>
-      <div class="kpi-label">Focus this week</div>
-      <div class="kpi-sub">${todayMins}m logged today</div>
-    </div>
-    <div class="kpi-card">
-      <div class="kpi-value">${bestStreak}d</div>
-      <div class="kpi-label">Top active streak</div>
-      <div class="kpi-sub">Mini &amp; freeze protected</div>
-    </div>
-    <div class="kpi-card clickable" data-jump-agenda="true" role="button" tabindex="0">
-      <div class="kpi-value">${openDue.length}</div>
-      <div class="kpi-label">Due agenda</div>
-      <div class="kpi-sub">
-        <span class="kpi-dot ${overdueCount > 0 ? 'danger' : 'ok'}" aria-hidden="true"></span>
-        <span>${overdueCount > 0 ? `${overdueCount} overdue` : 'All caught up'}</span>
+    barsEl.innerHTML = last7
+      .map((d, i) => {
+        const pct = pcts[i];
+        const dayNum = d.slice(8);
+        const letter = getDayLabel(d).slice(0, 1).toUpperCase();
+        const isToday = d === today;
+        const barH = Math.max(10, pct);
+        return `
+          <div class="hbar-col ${isToday ? 'today' : ''}" title="${escapeHtml(`${d}: ${pct}%`)}">
+            <span class="hbar-pct">${pct}%</span>
+            <div class="hbar-track"><div class="hbar-fill" style="height:${barH}%"></div></div>
+            <span class="hbar-day">${escapeHtml(`${dayNum}${letter}`)}</span>
+          </div>
+        `;
+      })
+      .join('');
+  }
+}
+
+function renderFilterPills(activeHabits, today) {
+  const wrap = document.getElementById('routinePills');
+  if (!wrap) return;
+
+  const todayGoals = store.state.calendarGoals.filter((g) => !g.done && g.date <= today);
+  const counts = {
+    all: activeHabits.length + todayGoals.length,
+    morning: activeHabits.filter((h) => h.routine === 'morning').length + todayGoals.filter((g) => slotFromTime(g.time) === 'morning').length,
+    afternoon: activeHabits.filter((h) => h.routine === 'afternoon').length + todayGoals.filter((g) => slotFromTime(g.time) === 'afternoon').length,
+    evening: activeHabits.filter((h) => h.routine === 'evening').length + todayGoals.filter((g) => slotFromTime(g.time) === 'evening').length,
+    anytime: activeHabits.filter((h) => h.routine === 'anytime').length + todayGoals.filter((g) => slotFromTime(g.time) === 'anytime').length
+  };
+
+  const tabs = [
+    ['all', `All (${counts.all})`],
+    ['morning', 'Morning'],
+    ['afternoon', 'Afternoon'],
+    ['evening', 'Evening'],
+    ['anytime', 'Anytime']
+  ];
+
+  wrap.innerHTML = tabs
+    .map(
+      ([val, label]) =>
+        `<button class="filter-pill ${store.routineFilter === val ? 'active' : ''}" data-filter="${val}" type="button" role="tab" aria-selected="${store.routineFilter === val}">${label}</button>`
+    )
+    .join('');
+}
+
+function renderDayCards(activeHabits, today, query) {
+  const todayEl = document.getElementById('todayCard');
+  const tmrEl = document.getElementById('tomorrowCard');
+  if (!todayEl || !tmrEl) return;
+
+  const matchesFilter = (routine) => store.routineFilter === 'all' || routine === store.routineFilter;
+  const matchesQuery = (text) => !query || text.toLowerCase().includes(query);
+
+  // Today items: habits + goals due today or overdue
+  const todayHabits = activeHabits
+    .filter((h) => matchesFilter(h.routine) && matchesQuery(`${h.name} ${h.routine} ${h.miniFloor}`));
+  const todayGoals = store.state.calendarGoals
+    .filter((g) => g.date <= today)
+    .filter((g) => matchesFilter(slotFromTime(g.time)) && matchesQuery(`${g.title} ${g.category} ${g.notes}`))
+    .sort((a, b) => Number(a.done) - Number(b.done) || a.date.localeCompare(b.date));
+
+  const todayDone =
+    todayHabits.filter((h) => isHabitDone(h, today) || isHabitMini(h, today)).length +
+    todayGoals.filter((g) => g.done).length;
+  const todayTotal = todayHabits.length + todayGoals.length;
+
+  const habitRows = todayHabits
+    .map((h) => {
+      const done = isHabitDone(h, today);
+      const mini = isHabitMini(h, today);
+      const skip = isHabitSkipped(h, today);
+      const target = Number(h.dailyTarget || 1);
+      const val = getLogValue(h, today);
+      const subParts = [];
+      if (target > 1) subParts.push(`${typeof val === 'number' ? val : 0}/${target}`);
+      if (mini) subParts.push('½ mini');
+      if (skip) subParts.push('freeze');
+      if (h.time) subParts.push(formatTime12h(h.time));
+      else subParts.push(h.routine);
+
+      return `
+        <div class="capsule-row ${done ? 'done' : ''}">
+          <div class="capsule-main">
+            <button class="check-circle ${done ? 'done' : mini ? 'mini' : ''}" data-action="toggle-day" data-habit="${escapeHtml(h.id)}" data-date="${escapeHtml(today)}" title="Click to log · Shift+Click mini · Alt+Click freeze" aria-label="${escapeHtml(`Toggle ${h.name}`)}" type="button">${done ? CHECK_SVG : mini ? '½' : skip ? FREEZE_SVG : ''}</button>
+            <div class="capsule-text">
+              <span class="capsule-title">${escapeHtml(h.name)}</span>
+              <span class="capsule-sub">${escapeHtml(subParts.join(' · '))}</span>
+            </div>
+          </div>
+          <div class="capsule-actions">
+            <button class="tiny-chip" data-action="edit-habit" data-habit="${escapeHtml(h.id)}" type="button">Edit</button>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+
+  const goalRows = todayGoals
+    .map((g) => {
+      const overdue = !g.done && g.date < today;
+      const meta = [overdue ? `Overdue ${formatShortDate(g.date)}` : '', g.time ? formatTime12h(g.time) : '', g.category]
+        .filter(Boolean)
+        .join(' · ');
+      return `
+        <div class="capsule-row ${g.done ? 'done' : ''}">
+          <div class="capsule-main">
+            <button class="check-circle ${g.done ? 'done' : ''}" data-action="toggle-goal" data-id="${escapeHtml(g.id)}" aria-label="${escapeHtml(`Toggle ${g.title}`)}" type="button">${g.done ? CHECK_SVG : ''}</button>
+            <div class="capsule-text">
+              <span class="capsule-title">${escapeHtml(g.title)}</span>
+              ${meta ? `<span class="capsule-sub">${escapeHtml(meta)}</span>` : ''}
+            </div>
+          </div>
+          <div class="capsule-actions">
+            ${!g.done ? `<button class="tiny-chip" data-action="focus-goal" data-id="${escapeHtml(g.id)}" type="button">Focus</button>` : ''}
+            <button class="tiny-chip" data-action="edit-goal" data-id="${escapeHtml(g.id)}" type="button">Edit</button>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+
+  todayEl.innerHTML = `
+    <div class="day-card-head">
+      <h2 class="day-card-title">Today</h2>
+      <div class="day-card-meta">
+        <button class="card-plus-btn" data-action="add-goal-today" title="Add task for today" aria-label="Add task for today" type="button">${PLUS_SVG}</button>
+        <span>${todayDone}/${todayTotal}</span>
       </div>
+    </div>
+    <div class="capsule-list">
+      ${habitRows || goalRows ? `${habitRows}${goalRows}` : `<div class="capsule-sub" style="padding:8px 2px;">${query ? 'No matches for your search.' : 'Nothing here yet. Tap + to add a habit or task.'}</div>`}
+    </div>
+  `;
+
+  // Tomorrow card
+  const tomorrow = addDays(today, 1);
+  const tmrGoals = store.state.calendarGoals
+    .filter((g) => g.date === tomorrow)
+    .filter((g) => matchesFilter(slotFromTime(g.time)) && matchesQuery(`${g.title} ${g.category} ${g.notes}`));
+  const tmrHabits = activeHabits
+    .filter((h) => matchesFilter(h.routine) && matchesQuery(`${h.name} ${h.routine}`))
+    .slice(0, Math.max(0, 6 - tmrGoals.length));
+
+  const tmrDone =
+    tmrGoals.filter((g) => g.done).length +
+    tmrHabits.filter((h) => isHabitDone(h, tomorrow)).length;
+  const tmrTotal = tmrGoals.length + tmrHabits.length;
+
+  const tmrHtml = [
+    ...tmrGoals.map(
+      (g) => `
+        <div class="capsule-row ${g.done ? 'done' : ''}">
+          <div class="capsule-main">
+            <button class="check-circle ${g.done ? 'done' : ''}" data-action="toggle-goal" data-id="${escapeHtml(g.id)}" aria-label="${escapeHtml(`Toggle ${g.title}`)}" type="button">${g.done ? CHECK_SVG : ''}</button>
+            <div class="capsule-text">
+              <span class="capsule-title">${escapeHtml(g.title)}</span>
+              <span class="capsule-sub">${escapeHtml([g.time ? formatTime12h(g.time) : '', g.category].filter(Boolean).join(' · '))}</span>
+            </div>
+          </div>
+          <div class="capsule-actions">
+            <button class="tiny-chip" data-action="edit-goal" data-id="${escapeHtml(g.id)}" type="button">Edit</button>
+          </div>
+        </div>
+      `
+    ),
+    ...tmrHabits.map((h) => {
+      const done = isHabitDone(h, tomorrow);
+      return `
+        <div class="capsule-row ${done ? 'done' : ''}">
+          <div class="capsule-main">
+            <button class="check-circle ${done ? 'done' : ''}" data-action="toggle-day" data-habit="${escapeHtml(h.id)}" data-date="${escapeHtml(tomorrow)}" aria-label="${escapeHtml(`Toggle ${h.name} tomorrow`)}" type="button">${done ? CHECK_SVG : ''}</button>
+            <div class="capsule-text">
+              <span class="capsule-title">${escapeHtml(h.name)}</span>
+              <span class="capsule-sub">${escapeHtml(h.time ? formatTime12h(h.time) : h.routine)}</span>
+            </div>
+          </div>
+        </div>
+      `;
+    })
+  ].join('');
+
+  tmrEl.innerHTML = `
+    <div class="day-card-head">
+      <h2 class="day-card-title">Tomorrow (${escapeHtml(formatShortDate(tomorrow))})</h2>
+      <div class="day-card-meta">
+        <button class="card-plus-btn" data-action="add-goal-tomorrow" title="Add task for tomorrow" aria-label="Add task for tomorrow" type="button">${PLUS_SVG}</button>
+        <span>${tmrDone}/${tmrTotal}</span>
+      </div>
+    </div>
+    <div class="capsule-list">
+      ${tmrHtml || '<div class="capsule-sub" style="padding:6px 2px;">No tasks scheduled for tomorrow.</div>'}
     </div>
   `;
 }
 
-function renderCommandCenter() {
-  const el = document.getElementById('commandCenter');
-  if (!el) return;
+function renderSchedulePanel(activeHabits, today, query) {
+  const stripEl = document.getElementById('scheduleWeekStrip');
+  const groupsEl = document.getElementById('scheduleGroups');
+  if (!stripEl || !groupsEl) return;
 
-  const today = toDateKey();
-  const items = store.state.calendarGoals
-    .filter((g) => !g.done && g.date <= today)
-    .sort((a, b) => a.date.localeCompare(b.date));
+  const sel = store.scheduleDate || today;
+  const start = addDays(sel, -3);
+  const stripDays = Array.from({ length: 7 }, (_, i) => addDays(start, i));
 
-  const overdueCount = items.filter((g) => g.date < today).length;
-  const hiddenCount = Math.max(0, items.length - 6);
+  stripEl.innerHTML = stripDays
+    .map(
+      (d) => `
+        <button class="wstrip-day ${d === sel ? 'active' : ''} ${d === today ? 'today' : ''}" data-sched-date="${escapeHtml(d)}" type="button">
+          <span class="ws-dow">${escapeHtml(getDayLabel(d))}</span>
+          <span class="ws-num">${escapeHtml(d.slice(8))}</span>
+        </button>
+      `
+    )
+    .join('');
 
-  if (items.length === 0) {
-    el.innerHTML = `
-      <div class="agenda-empty">
-        <strong class="agenda-title">Today's Agenda</strong>
-        <span class="pill pill-ok">All caught up</span>
-      </div>
-    `;
+  const matchesQuery = (text) => !query || text.toLowerCase().includes(query);
+
+  const dayGoals = store.state.calendarGoals
+    .filter((g) => g.date === sel && matchesQuery(`${g.title} ${g.category} ${g.notes}`))
+    .map((g) => ({
+      kind: 'goal',
+      id: g.id,
+      title: g.title,
+      tag: g.category || 'Task',
+      time: g.time || '',
+      slot: slotFromTime(g.time, 'morning'),
+      done: g.done,
+      notes: g.notes || '',
+      sortTime: g.time || '23:59'
+    }));
+
+  const dayHabits = activeHabits
+    .filter((h) => matchesQuery(`${h.name} ${h.routine} ${h.miniFloor}`))
+    .map((h) => ({
+      kind: 'habit',
+      id: h.id,
+      title: h.name,
+      tag: h.routine,
+      time: h.time || '',
+      slot: h.time ? slotFromTime(h.time, h.routine) : h.routine,
+      done: isHabitDone(h, sel),
+      notes: h.miniFloor ? `Mini floor: ${h.miniFloor}` : '',
+      sortTime: h.time || '23:59'
+    }));
+
+  const allItems = [...dayGoals, ...dayHabits].sort((a, b) => a.sortTime.localeCompare(b.sortTime));
+  const featuredId = allItems.find((x) => x.kind === 'goal' && !x.done)?.id || allItems.find((x) => !x.done)?.id || '';
+
+  const slotMeta = [
+    ['morning', 'Morning'],
+    ['afternoon', 'Afternoon'],
+    ['evening', 'Evening'],
+    ['anytime', 'Anytime']
+  ];
+
+  const html = slotMeta
+    .map(([key, label]) => {
+      const items = allItems.filter((x) => x.slot === key);
+      if (!items.length) return '';
+      const blocks = items
+        .map((item) => {
+          const isFeatured = item.id === featuredId && !item.done;
+          const timeLabel = item.time ? formatTime12h(item.time) : label;
+          const noteLines = item.notes
+            ? item.notes
+                .split('\n')
+                .map((l) => l.trim())
+                .filter(Boolean)
+                .slice(0, 3)
+                .map((l) => `– ${escapeHtml(l)}`)
+                .join('\n')
+            : '';
+
+          return `
+            <div class="sched-block ${isFeatured ? 'featured' : ''} ${item.done ? 'done' : ''}" data-open-kind="${item.kind}" data-open-id="${escapeHtml(item.id)}">
+              <div class="sched-time-col">
+                <span class="sched-time">${escapeHtml(timeLabel)}</span>
+                <span class="sched-tag">${escapeHtml(item.tag)}</span>
+              </div>
+              <div class="sched-body">
+                <div class="sched-title-row">
+                  <button
+                    class="check-circle ${item.done ? 'done' : ''}"
+                    data-action="${item.kind === 'goal' ? 'toggle-goal' : 'toggle-day'}"
+                    ${item.kind === 'goal' ? `data-id="${escapeHtml(item.id)}"` : `data-habit="${escapeHtml(item.id)}" data-date="${escapeHtml(sel)}"`}
+                    aria-label="${escapeHtml(`Toggle ${item.title}`)}"
+                    type="button"
+                  >${item.done ? CHECK_SVG : ''}</button>
+                  <span class="sched-title">${escapeHtml(item.title)}</span>
+                </div>
+                ${noteLines ? `<div class="sched-notes">${noteLines}</div>` : ''}
+              </div>
+            </div>
+          `;
+        })
+        .join('');
+
+      return `
+        <div class="sched-group">
+          <div class="sched-group-label">${label}</div>
+          ${blocks}
+        </div>
+      `;
+    })
+    .filter(Boolean)
+    .join('');
+
+  groupsEl.innerHTML = html || '<p class="sched-empty">No scheduled habits or tasks for this day.</p>';
+}
+
+function renderWeekMatrix(activeHabits, today, query) {
+  const container = document.getElementById('boardContainer');
+  const weekLabel = document.getElementById('weekLabel');
+  if (!container) return;
+
+  const weekDays = getWeekDays(store.selectedWeekStart);
+  if (weekLabel) {
+    weekLabel.textContent = `${formatShortDate(weekDays[0])} – ${formatShortDate(weekDays[6])}`;
+  }
+
+  const habits = activeHabits.filter(
+    (h) =>
+      (store.routineFilter === 'all' || h.routine === store.routineFilter) &&
+      (!query || `${h.name} ${h.routine} ${h.miniFloor}`.toLowerCase().includes(query))
+  );
+
+  if (!habits.length) {
+    container.innerHTML = '<p class="muted sm-text" style="margin:6px 0 0;">No habits in this view yet.</p>';
     return;
   }
 
-  el.innerHTML = `
-    <div class="agenda-head">
-      <div class="agenda-title-group">
-        <strong class="agenda-title">Today's Agenda</strong>
-        ${overdueCount > 0 ? `<span class="pill pill-danger">${overdueCount} overdue</span>` : `<span class="muted sm-text">${items.length} due today</span>`}
-      </div>
-      ${
-        overdueCount > 0
-          ? `<button class="btn btn-ghost xs" data-action="roll-overdue" type="button">Roll overdue to today</button>`
-          : ''
-      }
-    </div>
-    ${items
-      .slice(0, 6)
-      .map((g) => {
-        const isOverdue = g.date < today;
-        return `
-          <div class="agenda-row ${isOverdue ? 'overdue' : ''}">
-            <div class="agenda-row-main">
-              <span class="agenda-status-dot" aria-hidden="true"></span>
-              <div>
-                <div class="agenda-row-title">${escapeHtml(g.title)}</div>
-                <div class="habit-meta">
-                  ${escapeHtml(g.category)} &middot; ${isOverdue ? `Overdue (${escapeHtml(g.date)})` : 'Due today'}${g.pomodoros ? ` &middot; ${g.pomodoros} block${g.pomodoros === 1 ? '' : 's'}` : ''}
-                </div>
+  const rows = habits
+    .map((h) => {
+      const streak = calcStreak(h, today);
+      const ema = calcEMA(h, today);
+      const weekCount = weekDays.filter((d) => isHabitDone(h, d) || isHabitMini(h, d)).length;
+      const cells = weekDays
+        .map((d) => {
+          const meta = getDayCellMeta(h, d);
+          return `
+            <td>
+              <button
+                class="day-btn ${meta.cls} ${d === today ? 'today' : ''}"
+                data-action="toggle-day"
+                data-habit="${escapeHtml(h.id)}"
+                data-date="${escapeHtml(d)}"
+                title="${escapeHtml(meta.title)}"
+                aria-label="${escapeHtml(`${h.name} on ${d}: ${meta.title}`)}"
+                type="button"
+              >${meta.text}</button>
+            </td>
+          `;
+        })
+        .join('');
+
+      return `
+        <tr>
+          <td>
+            <div class="habit-cell-title">
+              <span class="habit-swatch" style="background:${sanitizeHexColor(h.color, '#8fd6c6')}" aria-hidden="true"></span>
+              <div style="min-width:0;">
+                <div class="habit-name">${escapeHtml(h.name)}</div>
+                <div class="habit-meta">${weekCount}/${h.weeklyGoal}d · ${streak}d · ${ema}%</div>
               </div>
             </div>
-            <div class="agenda-actions">
-              <button class="btn btn-ghost xs" data-action="focus-goal" data-id="${escapeHtml(g.id)}" type="button">Focus</button>
-              <button class="btn btn-ghost xs" data-action="push-goal" data-id="${escapeHtml(g.id)}" type="button">+1d</button>
-              <button class="btn btn-ok xs" data-action="complete-goal" data-id="${escapeHtml(g.id)}" type="button">Done</button>
-            </div>
-          </div>
-        `;
-      })
-      .join('')}
-    ${
-      hiddenCount > 0
-        ? `<div class="agenda-more"><span>+${hiddenCount} more pending goal${hiddenCount === 1 ? '' : 's'}</span><button class="btn btn-ghost xs" data-action="open-calendar" type="button">Open Calendar</button></div>`
-        : ''
-    }
+          </td>
+          ${cells}
+          <td>
+            <button class="row-edit-btn" data-action="edit-habit" data-habit="${escapeHtml(h.id)}" type="button">Edit</button>
+          </td>
+        </tr>
+      `;
+    })
+    .join('');
+
+  container.innerHTML = `
+    <div class="board-table-wrap">
+      <table class="board-table">
+        <thead>
+          <tr>
+            <th>Habit</th>
+            ${weekDays
+              .map(
+                (d) =>
+                  `<th class="${d === today ? 'today-col' : ''}"><div>${escapeHtml(getDayLabel(d))}</div><span class="dow-num">${escapeHtml(d.slice(8))}</span></th>`
+              )
+              .join('')}
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>
   `;
 }
 
@@ -190,10 +538,11 @@ export function openHabitModal(habitId = null) {
 
   document.getElementById('habitIdInput').value = habit ? habit.id : '';
   document.getElementById('habitNameInput').value = habit ? habit.name : '';
-  document.getElementById('habitEmojiInput').value = habit ? habit.emoji : '·';
+  document.getElementById('habitTimeInput').value = habit ? habit.time || '' : '';
+  document.getElementById('habitEmojiInput').value = habit ? habit.emoji || '·' : '·';
   document.getElementById('habitDailyTarget').value = habit ? habit.dailyTarget : 1;
   document.getElementById('habitWeeklyGoal').value = habit ? habit.weeklyGoal : 6;
-  document.getElementById('habitColorInput').value = habit ? habit.color : '#22c55e';
+  document.getElementById('habitColorInput').value = habit ? habit.color : '#8fd6c6';
   document.getElementById('habitRoutineInput').value = habit ? habit.routine : 'anytime';
   document.getElementById('habitMiniFloorInput').value = habit ? habit.miniFloor : '';
 
@@ -203,252 +552,118 @@ export function openHabitModal(habitId = null) {
 }
 
 export function renderBoard() {
-  renderKPIs();
-  renderCommandCenter();
-
-  const container = document.getElementById('boardContainer');
-  const weekLabel = document.getElementById('weekLabel');
-  const weekSubtitle = document.getElementById('weekSubtitle');
-  if (!container) return;
-
   const today = toDateKey();
-  const weekDays = getWeekDays(store.selectedWeekStart);
-  const weekRange = `${formatShortDate(weekDays[0])} – ${formatShortDate(weekDays[6])}`;
-  if (weekLabel) weekLabel.textContent = weekRange;
-  if (weekSubtitle) {
-    weekSubtitle.textContent =
-      store.routineFilter === 'all'
-        ? `Weekly check-ins · ${weekRange}`
-        : `${store.routineFilter.charAt(0).toUpperCase() + store.routineFilter.slice(1)} routine · ${weekRange}`;
-  }
+  const query = (store.searchQuery || '').trim().toLowerCase();
+  const activeHabits = store.state.habits.filter((h) => !h.archived);
 
-  const habits = store.state.habits.filter(
-    (h) => !h.archived && (store.routineFilter === 'all' || h.routine === store.routineFilter)
-  );
-
-  if (habits.length === 0) {
-    container.innerHTML = `
-      <div class="empty-ledger">
-        <p class="muted">No habits in this view yet.</p>
-        <button class="btn btn-primary sm" data-action="add-habit-empty" type="button">+ Add habit</button>
-      </div>
-    `;
-    return;
-  }
-
-  const isMobile = window.matchMedia('(max-width: 820px)').matches;
-
-  if (!isMobile) {
-    const tableRows = habits
-      .map((h) => {
-        const streak = calcStreak(h, today);
-        const ema = calcEMA(h, today);
-        const weekCount = weekDays.filter((d) => isHabitDone(h, d) || isHabitMini(h, d)).length;
-
-        const dayCells = weekDays
-          .map((d) => {
-            const meta = getDayCellMeta(h, d);
-            const todayCls = d === today ? 'today' : '';
-            const safeTitle = escapeHtml(meta.title);
-            const ariaLabel = escapeHtml(`${h.name} on ${d}: ${meta.title}`);
-            return `
-              <td>
-                <button
-                  class="day-btn ${meta.cls} ${todayCls}"
-                  data-action="toggle-day"
-                  data-habit="${escapeHtml(h.id)}"
-                  data-date="${escapeHtml(d)}"
-                  title="${safeTitle}"
-                  aria-label="${ariaLabel}"
-                  type="button"
-                >${meta.text}</button>
-              </td>
-            `;
-          })
-          .join('');
-
-        return `
-          <tr>
-            <td>
-              <div class="habit-cell-title">
-                <span class="habit-swatch" style="background:${sanitizeHexColor(h.color, '#22c55e')}" aria-hidden="true"></span>
-                <div class="habit-cell-body">
-                  <div class="habit-name">${escapeHtml(h.name)}</div>
-                  <div class="habit-meta" title="${h.miniFloor ? escapeHtml(`Low-energy floor: ${h.miniFloor}`) : ''}">
-                    ${escapeHtml(h.routine)} · ${weekCount}/${h.weeklyGoal}d · ${streak}d · ${ema}%
-                  </div>
-                </div>
-              </div>
-            </td>
-            ${dayCells}
-            <td>
-              <button class="row-edit-btn" data-action="edit-habit" data-habit="${escapeHtml(h.id)}" type="button">Edit</button>
-            </td>
-          </tr>
-        `;
-      })
-      .join('');
-
-    container.innerHTML = `
-      <div class="board-table-wrap">
-        <table class="board-table">
-          <thead>
-            <tr>
-              <th>Habit</th>
-              ${weekDays
-                .map(
-                  (d) =>
-                    `<th class="${d === today ? 'today-col' : ''}"><div>${getDayLabel(d)}</div><span class="dow-num">${d.slice(8)}</span></th>`
-                )
-                .join('')}
-              <th></th>
-            </tr>
-          </thead>
-          <tbody>${tableRows}</tbody>
-        </table>
-      </div>
-    `;
-    return;
-  }
-
-  const mobileCards = habits
-    .map((h) => {
-      const streak = calcStreak(h, today);
-      const ema = calcEMA(h, today);
-      const weekCount = weekDays.filter((d) => isHabitDone(h, d) || isHabitMini(h, d)).length;
-      const pct = Math.min(100, Math.round((weekCount / Math.max(1, h.weeklyGoal)) * 100));
-
-      return `
-        <article class="mob-habit-card">
-          <div class="mob-card-head">
-            <div class="mob-card-title">
-              <span class="habit-swatch" style="background:${sanitizeHexColor(h.color, '#22c55e')}" aria-hidden="true"></span>
-              <div>
-                <div class="habit-name">${escapeHtml(h.name)}</div>
-                <div class="habit-meta">${streak}d streak · ${ema}% · ${weekCount}/${h.weeklyGoal}d${h.miniFloor ? ` · ${escapeHtml(h.miniFloor)}` : ''}</div>
-              </div>
-            </div>
-            <button class="row-edit-btn" data-action="edit-habit" data-habit="${escapeHtml(h.id)}" type="button">Edit</button>
-          </div>
-          <div class="progress-bar"><div class="progress-fill" style="width:${pct}%"></div></div>
-          <div class="mob-days-row">
-            ${weekDays
-              .map((d) => {
-                const meta = getDayCellMeta(h, d);
-                const ariaLabel = escapeHtml(`${h.name} on ${d}: ${meta.title}`);
-                return `
-                  <div class="mob-day-col ${d === today ? 'today-col' : ''}">
-                    <span>${getDayLabel(d).slice(0, 2)}</span>
-                    <button
-                      class="day-btn ${meta.cls} ${d === today ? 'today' : ''}"
-                      data-action="toggle-day"
-                      data-habit="${escapeHtml(h.id)}"
-                      data-date="${escapeHtml(d)}"
-                      aria-label="${ariaLabel}"
-                      type="button"
-                    >${meta.text}</button>
-                  </div>
-                `;
-              })
-              .join('')}
-          </div>
-          <div class="mob-quick-row">
-            <span class="mob-quick-label">Today quick log</span>
-            <div class="toolbar-group">
-              <button class="btn btn-ghost xs" data-action="mini-today" data-habit="${escapeHtml(h.id)}" aria-label="${escapeHtml(`Log mini session for ${h.name} today`)}" type="button">½ Mini</button>
-              <button class="btn btn-ghost xs" data-action="skip-today" data-habit="${escapeHtml(h.id)}" aria-label="${escapeHtml(`Toggle freeze day for ${h.name} today`)}" type="button">${isHabitSkipped(h, today) ? 'Unfreeze' : 'Freeze'}</button>
-            </div>
-          </div>
-        </article>
-      `;
-    })
-    .join('');
-
-  container.innerHTML = `<div class="mobile-cards">${mobileCards}</div>`;
+  renderLeftRail(activeHabits, today);
+  renderFilterPills(activeHabits, today);
+  renderDayCards(activeHabits, today, query);
+  renderSchedulePanel(activeHabits, today, query);
+  renderWeekMatrix(activeHabits, today, query);
 }
 
 export function initBoard() {
+  document.getElementById('diaryPromoCard')?.addEventListener('click', () => {
+    store.activeTab = 'diary';
+    notify();
+  });
+
+  document.getElementById('overduePromoCard')?.addEventListener('click', () => {
+    const today = toDateKey();
+    const overdue = store.state.calendarGoals.filter((g) => !g.done && g.date < today).length;
+    if (overdue > 0) {
+      let moved = 0;
+      mutateState((s) => {
+        moved = rollOverdueGoals(s);
+      });
+      showToast(`Rolled ${moved} overdue task${moved === 1 ? '' : 's'} to today.`);
+    } else {
+      store.activeTab = 'calendar';
+      notify();
+    }
+  });
+
+  document.getElementById('ratePromoCard')?.addEventListener('click', () => {
+    store.activeTab = 'analytics';
+    notify();
+  });
+  document.getElementById('ratePromoCard')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      store.activeTab = 'analytics';
+      notify();
+    }
+  });
+
+  document.getElementById('routinePills')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-filter]');
+    if (!btn) return;
+    store.routineFilter = btn.dataset.filter;
+    notify();
+  });
+
   document.getElementById('prevWeekBtn')?.addEventListener('click', () => {
     store.selectedWeekStart = addDays(store.selectedWeekStart, -7);
     notify();
   });
-
   document.getElementById('nextWeekBtn')?.addEventListener('click', () => {
     store.selectedWeekStart = addDays(store.selectedWeekStart, 7);
     notify();
   });
-
   document.getElementById('todayWeekBtn')?.addEventListener('click', () => {
     store.selectedWeekStart = getStartOfWeekMonday();
     notify();
   });
 
-  document.getElementById('routineFilter')?.addEventListener('change', (e) => {
-    store.routineFilter = e.target.value;
-    notify();
-  });
-
   document.getElementById('addHabitBtn')?.addEventListener('click', () => openHabitModal(null));
-
-  document.getElementById('kpiGrid')?.addEventListener('click', (e) => {
-    if (e.target.closest('[data-jump-agenda]')) {
-      document.getElementById('commandCenter')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
-  });
-  document.getElementById('kpiGrid')?.addEventListener('keydown', (e) => {
-    if ((e.key === 'Enter' || e.key === ' ') && e.target.closest('[data-jump-agenda]')) {
-      e.preventDefault();
-      document.getElementById('commandCenter')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
+  document.getElementById('scheduleAddBtn')?.addEventListener('click', () => {
+    openGoalModal(null, store.scheduleDate || toDateKey());
   });
 
-  document.getElementById('commandCenter')?.addEventListener('click', (e) => {
+  const handleBoardAction = (e) => {
     const btn = e.target.closest('button[data-action]');
-    if (!btn) return;
-    const action = btn.dataset.action;
-    const id = btn.dataset.id;
-
-    if (action === 'open-calendar') {
-      store.activeTab = 'calendar';
-      notify();
-    } else if (action === 'focus-goal') {
-      startFocusForGoal(id);
-    } else if (action === 'complete-goal') {
-      mutateState((s) => {
-        const g = s.calendarGoals.find((item) => item.id === id);
-        if (g) g.done = true;
-      });
-    } else if (action === 'push-goal') {
-      mutateState((s) => {
-        const g = s.calendarGoals.find((item) => item.id === id);
-        if (g) g.date = addDays(g.date, 1);
-      });
-    } else if (action === 'roll-overdue') {
-      let moved = 0;
-      mutateState((s) => {
-        moved = rollOverdueGoals(s);
-      });
-      showToast(moved > 0 ? `Moved ${moved} overdue goal(s) to today.` : 'No overdue goals to move.');
+    if (btn) {
+      e.stopPropagation();
+      const { action, habit, date, id } = btn.dataset;
+      if (action === 'toggle-day') {
+        const mode = e.altKey ? 'skip' : e.shiftKey ? 'mini' : 'step';
+        cycleHabitLog(habit, date, mode);
+      } else if (action === 'edit-habit') {
+        openHabitModal(habit);
+      } else if (action === 'toggle-goal') {
+        mutateState((s) => {
+          const g = s.calendarGoals.find((item) => item.id === id);
+          if (g) g.done = !g.done;
+        });
+      } else if (action === 'edit-goal') {
+        openGoalModal(id);
+      } else if (action === 'focus-goal') {
+        startFocusForGoal(id);
+      } else if (action === 'add-goal-today') {
+        openGoalModal(null, toDateKey());
+      } else if (action === 'add-goal-tomorrow') {
+        openGoalModal(null, addDays(toDateKey(), 1));
+      }
+      return;
     }
+
+    const schedBlock = e.target.closest('[data-open-kind][data-open-id]');
+    if (schedBlock) {
+      if (schedBlock.dataset.openKind === 'goal') openGoalModal(schedBlock.dataset.openId);
+      else openHabitModal(schedBlock.dataset.openId);
+    }
+  };
+
+  ['todayCard', 'tomorrowCard', 'boardContainer', 'scheduleGroups'].forEach((id) => {
+    document.getElementById(id)?.addEventListener('click', handleBoardAction);
   });
 
-  document.getElementById('boardContainer')?.addEventListener('click', (e) => {
-    const btn = e.target.closest('button[data-action]');
+  document.getElementById('scheduleWeekStrip')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-sched-date]');
     if (!btn) return;
-    const { action, habit, date } = btn.dataset;
-
-    if (action === 'add-habit-empty') {
-      openHabitModal(null);
-    } else if (action === 'toggle-day') {
-      const mode = e.altKey ? 'skip' : e.shiftKey ? 'mini' : 'step';
-      cycleHabitLog(habit, date, mode);
-    } else if (action === 'mini-today') {
-      cycleHabitLog(habit, toDateKey(), 'mini');
-    } else if (action === 'skip-today') {
-      cycleHabitLog(habit, toDateKey(), 'skip');
-    } else if (action === 'edit-habit') {
-      openHabitModal(habit);
-    }
+    store.scheduleDate = btn.dataset.schedDate;
+    notify();
   });
 
   document.getElementById('habitForm')?.addEventListener('submit', (e) => {
@@ -456,10 +671,11 @@ export function initBoard() {
     const id = document.getElementById('habitIdInput').value;
     const payload = {
       name: document.getElementById('habitNameInput').value.trim(),
-      emoji: document.getElementById('habitEmojiInput').value.trim() || '✅',
+      time: document.getElementById('habitTimeInput').value || '',
+      emoji: document.getElementById('habitEmojiInput').value.trim() || '·',
       dailyTarget: Math.max(1, Number(document.getElementById('habitDailyTarget').value || 1)),
       weeklyGoal: Math.min(7, Math.max(1, Number(document.getElementById('habitWeeklyGoal').value || 6))),
-      color: document.getElementById('habitColorInput').value || '#38bdf8',
+      color: document.getElementById('habitColorInput').value || '#8fd6c6',
       routine: document.getElementById('habitRoutineInput').value || 'anytime',
       miniFloor: document.getElementById('habitMiniFloorInput').value.trim()
     };

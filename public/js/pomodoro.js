@@ -229,7 +229,9 @@ export function renderPomodoroUI() {
   }[pomo.phase];
 
   if (pomo.phase !== lastRenderedPhase) {
-    badge.textContent = phaseMeta.label;
+    badge.textContent = '';
+    badge.title = phaseMeta.label;
+    badge.setAttribute('aria-label', phaseMeta.label);
     badge.className = phaseMeta.cls;
     lastRenderedPhase = pomo.phase;
   }
@@ -335,6 +337,8 @@ export function initPomodoro() {
     e.stopPropagation();
     const pop = document.getElementById('pomoPopover');
     if (!pop) return;
+    document.getElementById('quickAddMenu')?.classList.add('hidden');
+    document.getElementById('accountMenu')?.classList.add('hidden');
     setPopoverOpen(pop.classList.contains('hidden'));
   });
 

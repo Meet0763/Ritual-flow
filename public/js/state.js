@@ -5,6 +5,7 @@ const CACHE_PREFIX = 'rf_offline_v1:';
 const LAST_USER_KEY = 'rf_last_user_id';
 const VALID_ROUTINES = new Set(['morning', 'afternoon', 'evening', 'anytime']);
 const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const TIME_HM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 const MAX_TOASTS = 3;
 
 const listeners = new Set();
@@ -25,8 +26,11 @@ export const store = {
   conflict: null,
   activeTab: 'board',
   routineFilter: 'all',
+  calendarFilter: 'all',
+  searchQuery: '',
   selectedWeekStart: getStartOfWeekMonday(),
   selectedDate: toDateKey(),
+  scheduleDate: toDateKey(),
   selectedMonth: new Date(new Date().getFullYear(), new Date().getMonth(), 1),
   showMobileMonthGrid: false
 };
@@ -58,6 +62,7 @@ export function normalizeState(raw = {}) {
             dailyTarget: Number.isFinite(dailyTarget) ? Math.min(24, Math.max(1, Math.round(dailyTarget))) : 1,
             weeklyGoal: Number.isFinite(weeklyGoal) ? Math.min(7, Math.max(1, Math.round(weeklyGoal))) : 6,
             routine: VALID_ROUTINES.has(h.routine) ? h.routine : 'anytime',
+            time: typeof h.time === 'string' && TIME_HM_RE.test(h.time) ? h.time : '',
             miniFloor: typeof h.miniFloor === 'string' ? h.miniFloor : '',
             archived: Boolean(h.archived),
             logs: cleanLogs
@@ -85,11 +90,24 @@ export function normalizeState(raw = {}) {
         title: typeof g.title === 'string' && g.title.trim() ? g.title : typeof g.text === 'string' && g.text.trim() ? g.text : 'Untitled Goal',
         category: typeof g.category === 'string' && g.category.trim() ? g.category : 'Learning',
         date: rawDate,
+        time: typeof g.time === 'string' && TIME_HM_RE.test(g.time) ? g.time : '',
         done: Boolean(g.done ?? g.completed),
         notes: typeof g.notes === 'string' ? g.notes : '',
         pomodoros: Number.isFinite(pomodoros) && pomodoros >= 0 ? Math.floor(pomodoros) : 0
       };
     });
+
+  const diaryNotes = Array.isArray(safeRaw.diaryNotes)
+    ? safeRaw.diaryNotes
+        .filter(isPlainObject)
+        .map((n) => ({
+          id: typeof n.id === 'string' && n.id && n.id.length <= 64 ? n.id : uid('note'),
+          date: typeof n.date === 'string' && DATE_KEY_RE.test(n.date) ? n.date : toDateKey(),
+          title: typeof n.title === 'string' && n.title.trim() ? n.title : 'Untitled note',
+          body: typeof n.body === 'string' ? n.body : '',
+          createdAt: typeof n.createdAt === 'string' ? n.createdAt : new Date().toISOString()
+        }))
+    : [];
 
   const focusMinutesByDate = {};
   if (isPlainObject(safeRaw.focusMinutesByDate)) {
@@ -104,6 +122,7 @@ export function normalizeState(raw = {}) {
     ...safeRaw,
     habits,
     calendarGoals,
+    diaryNotes,
     focusMinutesByDate,
     settings: {
       pomoPreset: '50/10/20',
@@ -135,8 +154,11 @@ export function resetSessionState() {
   store.conflict = null;
   store.activeTab = 'board';
   store.routineFilter = 'all';
+  store.calendarFilter = 'all';
+  store.searchQuery = '';
   store.selectedWeekStart = getStartOfWeekMonday();
   store.selectedDate = toDateKey();
+  store.scheduleDate = toDateKey();
   store.selectedMonth = new Date(new Date().getFullYear(), new Date().getMonth(), 1);
   store.showMobileMonthGrid = false;
 }

@@ -1,10 +1,11 @@
-const CACHE_NAME = 'ritualflow-shell-v9';
+const CACHE_NAME = 'ritualflow-shell-v11';
 const APP_SHELL = [
   '/',
   '/index.html',
   '/styles.css',
   '/manifest.json',
   '/icon.svg',
+  '/diary-cover.svg',
   '/js/api.js',
   '/js/utils.js',
   '/js/state.js',
@@ -12,6 +13,7 @@ const APP_SHELL = [
   '/js/board.js',
   '/js/calendar.js',
   '/js/analytics.js',
+  '/js/diary.js',
   '/js/main.js'
 ];
 

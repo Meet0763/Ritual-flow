@@ -63,6 +63,15 @@ export function formatMonthYear(date) {
   return monthYearFmt.format(date);
 }
 
+export function formatTime12h(hm) {
+  if (!hm || !/^\d{2}:\d{2}$/.test(hm)) return '';
+  const [hStr, mStr] = hm.split(':');
+  const h = Number(hStr);
+  const suffix = h >= 12 ? 'pm' : 'am';
+  const hour12 = h % 12 === 0 ? 12 : h % 12;
+  return `${hour12}:${mStr} ${suffix}`;
+}
+
 export function rollOverdueGoals(state, today = toDateKey()) {
   let moved = 0;
   for (const g of state.calendarGoals) {

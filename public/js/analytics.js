@@ -4,6 +4,7 @@ import {
   calcEMA,
   calcStreak,
   escapeHtml,
+  getDayLabel,
   getHabitCompletionRatio,
   getStartOfWeekMonday,
   parseDateKey,
@@ -25,7 +26,7 @@ function getDailyScore(activeHabits, dateKey) {
 }
 
 export function renderAnalytics() {
-  const kpiEl = document.getElementById('analyticsKpiGrid');
+  const topEl = document.getElementById('statsBentoTop');
   const heatmapEl = document.getElementById('heatmapContainer');
   const weekdayEl = document.getElementById('weekdayStatsContainer');
   const strengthEl = document.getElementById('habitStrengthList');
@@ -34,8 +35,8 @@ export function renderAnalytics() {
   const today = toDateKey();
   const activeHabits = store.state.habits.filter((h) => !h.archived);
 
-  // Align the start of the heatmap to Monday so each row always represents the same weekday
-  const heatmapStart = getStartOfWeekMonday(addDays(today, -179));
+  // Align the start of the annual heatmap to Monday so each row always represents the same weekday
+  const heatmapStart = getStartOfWeekMonday(addDays(today, -364));
   const days = [];
   const scoreByDate = new Map();
   let cursor = heatmapStart;
@@ -45,8 +46,7 @@ export function renderAnalytics() {
     cursor = addDays(cursor, 1);
   }
 
-  // Summary metrics inside top ledger strip (reusing computed daily scores)
-  if (kpiEl) {
+  if (topEl) {
     let score30 = 0;
     let focus30 = 0;
     for (let i = 0; i < 30; i++) {
@@ -60,28 +60,50 @@ export function renderAnalytics() {
       return s > 0 || m > 0;
     }).length;
     const avg30 = activeHabits.length ? Math.round((score30 / 30) * 100) : 0;
-    const bestEma = activeHabits.reduce((max, h) => Math.max(max, calcEMA(h, today)), 0);
+    const rankedForTop = activeHabits
+      .map((h) => ({ name: h.name, ema: calcEMA(h, today) }))
+      .sort((a, b) => b.ema - a.ema);
+    const bestHabit = rankedForTop[0] || null;
+    const bestEma = bestHabit ? bestHabit.ema : 0;
 
-    kpiEl.innerHTML = `
-      <div class="kpi-card">
-        <div class="kpi-value">${avg30}%</div>
-        <div class="kpi-label">30-day average</div>
-        <div class="kpi-sub">Daily habit completion</div>
+    const last7 = Array.from({ length: 7 }, (_, i) => addDays(today, i - 6));
+    const barsHtml = last7
+      .map((d) => {
+        const pct = Math.round((scoreByDate.get(d) || 0) * 100);
+        const dayNum = d.slice(8);
+        const letter = getDayLabel(d).slice(0, 1).toUpperCase();
+        return `
+          <div class="hbar-col ${d === today ? 'today' : ''}" title="${escapeHtml(`${d}: ${pct}%`)}">
+            <span class="hbar-pct">${pct}%</span>
+            <div class="hbar-track"><div class="hbar-fill" style="height:${Math.max(10, pct)}%"></div></div>
+            <span class="hbar-day">${escapeHtml(`${dayNum}${letter}`)}</span>
+          </div>
+        `;
+      })
+      .join('');
+
+    topEl.innerHTML = `
+      <div class="stats-hero-card">
+        <div>
+          <div class="rate-hero">${avg30}%</div>
+          <div class="rate-label">30-day habit success rate</div>
+        </div>
+        <div class="hatched-bars" style="min-width:210px; flex:1; max-width:280px;">${barsHtml}</div>
       </div>
-      <div class="kpi-card">
-        <div class="kpi-value">${activeDays}d</div>
-        <div class="kpi-label">Active days</div>
-        <div class="kpi-sub">In last ${days.length} days</div>
+      <div class="stats-kpi-tile blue">
+        <div class="stats-kpi-title">Active days</div>
+        <div class="stats-kpi-num">${activeDays}d</div>
+        <div class="stats-kpi-sub">In last ${days.length} days</div>
       </div>
-      <div class="kpi-card">
-        <div class="kpi-value">${(focus30 / 60).toFixed(1)}h</div>
-        <div class="kpi-label">Focus (30d)</div>
-        <div class="kpi-sub">${focus30}m total logged</div>
+      <div class="stats-kpi-tile coral">
+        <div class="stats-kpi-title">Focus (30d)</div>
+        <div class="stats-kpi-num">${(focus30 / 60).toFixed(1)}h</div>
+        <div class="stats-kpi-sub">${focus30}m logged</div>
       </div>
-      <div class="kpi-card">
-        <div class="kpi-value">${bestEma}%</div>
-        <div class="kpi-label">Strongest habit</div>
-        <div class="kpi-sub">${activeHabits.length} active habit${activeHabits.length === 1 ? '' : 's'}</div>
+      <div class="stats-kpi-tile dark">
+        <div class="stats-kpi-title">Strongest habit</div>
+        <div class="stats-kpi-num" style="color:var(--mint);">${bestEma}%</div>
+        <div class="stats-kpi-sub">${bestHabit ? escapeHtml(`${bestHabit.name} · ${activeHabits.length} active`) : 'No active habits yet'}</div>
       </div>
     `;
   }
@@ -103,7 +125,7 @@ export function renderAnalytics() {
             else if (score > 0 || mins > 0) lvl = 'hm-1';
 
             const tip = escapeHtml(`${dateKey}: ${Math.round(score * 100)}% habits · ${mins}m focus`);
-            return `<button class="hm-cell ${lvl}" data-jump-date="${dateKey}" title="${tip}" aria-label="${tip}" type="button"></button>`;
+            return `<button class="hm-cell ${lvl}" data-jump-date="${escapeHtml(dateKey)}" title="${tip}" aria-label="${tip}" type="button"></button>`;
           })
           .join('')}
       </div>
@@ -116,7 +138,7 @@ export function renderAnalytics() {
 
   for (let i = 0; i < 60; i++) {
     const dateKey = addDays(today, -i);
-    const jsDay = parseDateKey(dateKey).getDay(); // 0=Sun..6=Sat
+    const jsDay = parseDateKey(dateKey).getDay();
     const idx = jsDay === 0 ? 6 : jsDay - 1;
     const score = scoreByDate.has(dateKey)
       ? scoreByDate.get(dateKey)
@@ -151,16 +173,16 @@ export function renderAnalytics() {
 
   strengthEl.innerHTML =
     ranked.length === 0
-      ? '<p class="muted sm-text" style="margin:0;">Add habits on the Board to track strength scores.</p>'
+      ? '<p class="muted sm-text" style="margin:0;">Add habits on Home to track strength scores.</p>'
       : `<div class="stat-list">${ranked
           .map(
             ({ habit, ema, streak }) => `
               <div class="stat-row">
                 <span class="stat-label-wrap">
-                  <span class="habit-swatch" style="background:${sanitizeHexColor(habit.color)}" aria-hidden="true"></span>
+                  <span class="habit-swatch" style="background:${sanitizeHexColor(habit.color, '#8fd6c6')}" aria-hidden="true"></span>
                   <span class="stat-label">${escapeHtml(habit.name)}</span>
                 </span>
-                <div class="bar-wrap"><div class="bar-fill" style="width:${ema}%; background:${sanitizeHexColor(habit.color)};"></div></div>
+                <div class="bar-wrap"><div class="bar-fill" style="width:${ema}%; background:${sanitizeHexColor(habit.color, '#8fd6c6')};"></div></div>
                 <span class="stat-metric muted">${ema}% &middot; ${streak}d</span>
               </div>
             `
