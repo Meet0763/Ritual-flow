@@ -3,6 +3,7 @@ import {
   cancelPendingSave,
   clearOfflineCache,
   clearOtherUsersCache,
+  flushOnExit,
   flushSave,
   isNetworkError,
   loadRemoteState,
@@ -26,9 +27,13 @@ import { initCalendar, openGoalModal, renderCalendar } from './calendar.js';
 import { initPomodoro, renderPomodoroSelectors, resetPomodoro, setPopoverOpen } from './pomodoro.js';
 import { initAnalytics, renderAnalytics } from './analytics.js';
 import { initDiary, openDiaryModal, renderDiary } from './diary.js';
+import { closePalette, initPalette } from './palette.js';
+import { initReminders, resetReminders } from './reminders.js';
+import { initRitual, openRitualModal, renderRitualStatus } from './ritual.js';
 
 let authMode = 'login';
 let deferredInstallPrompt = null;
+let icalFeedEnabled = false;
 
 function setAuthMode(mode) {
   authMode = mode;
@@ -59,28 +64,60 @@ function closeMenus() {
   document.getElementById('accountMenuBtn')?.setAttribute('aria-expanded', 'false');
 }
 
+function clearIcalSecret() {
+  const urlInput = document.getElementById('icalUrlInput');
+  const copyBox = document.getElementById('icalCopyBox');
+  if (urlInput) urlInput.value = '';
+  if (copyBox) copyBox.classList.add('hidden');
+}
+
 function clearRenderedPrivateDom() {
   closeMenus();
+  closePalette();
+  clearIcalSecret();
   setPopoverOpen(false);
   document.querySelectorAll('.modal-backdrop').forEach((m) => m.classList.add('hidden'));
+  document.getElementById('pomoSessionNoteWrap')?.classList.add('hidden');
   [
     'backupList',
+    'routinePills',
     'todayCard',
     'tomorrowCard',
     'boardContainer',
     'scheduleWeekStrip',
     'scheduleGroups',
     'homeRateBars',
+    'calFilterPills',
     'calendarGridWrap',
     'statsBentoTop',
     'heatmapContainer',
+    'statsInsightsCard',
+    'weeklyReviewCard',
     'weekdayStatsContainer',
     'habitStrengthList',
-    'diaryList'
+    'diaryFilterPills',
+    'diaryList',
+    'goalSubtasksList',
+    'ritualTopList',
+    'ritualOverdueList',
+    'palettePreview',
+    'paletteResults'
   ].forEach((id) => {
     const el = document.getElementById(id);
     if (el) el.innerHTML = '';
   });
+  [
+    'icalUrlInput',
+    'paletteInput',
+    'ritualNoteInput',
+    'pomoSessionNoteInput',
+    'globalSearchInput',
+    'goalSubtaskAddInput'
+  ].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.value = '';
+  });
+  icalFeedEnabled = false;
 }
 
 function renderShell() {
@@ -126,10 +163,77 @@ function renderShell() {
   document.getElementById('conflictModal').classList.toggle('hidden', !store.conflict);
 
   renderPomodoroSelectors();
+  renderRitualStatus();
   if (store.activeTab === 'board') renderBoard();
   if (store.activeTab === 'calendar') renderCalendar();
   if (store.activeTab === 'analytics') renderAnalytics();
   if (store.activeTab === 'diary') renderDiary();
+}
+
+function updateIcalUi({ enabled, createdAt = null, offline = false }) {
+  const badgeEl = document.getElementById('icalStatusBadge');
+  const genBtn = document.getElementById('icalGenerateBtn');
+  const revokeBtn = document.getElementById('icalRevokeBtn');
+  if (!badgeEl || !genBtn || !revokeBtn) return;
+
+  icalFeedEnabled = Boolean(enabled);
+
+  if (offline) {
+    badgeEl.textContent = 'Offline — reconnect to manage feed';
+    badgeEl.className = 'pill pill-warn';
+    genBtn.disabled = true;
+    revokeBtn.disabled = true;
+    revokeBtn.classList.add('hidden');
+    return;
+  }
+
+  genBtn.disabled = false;
+  revokeBtn.disabled = false;
+  if (enabled) {
+    const dateNote = createdAt ? ` · ${new Date(createdAt).toLocaleDateString()}` : '';
+    badgeEl.textContent = `Active feed${dateNote}`;
+    badgeEl.className = 'pill pill-ok';
+    genBtn.textContent = 'Rotate Feed URL';
+    revokeBtn.classList.remove('hidden');
+  } else {
+    badgeEl.textContent = 'Not enabled';
+    badgeEl.className = 'pill';
+    genBtn.textContent = 'Generate Feed URL';
+    revokeBtn.classList.add('hidden');
+  }
+}
+
+async function openIcalModal() {
+  closeMenus();
+  setPopoverOpen(false);
+  clearIcalSecret();
+
+  const modal = document.getElementById('icalModal');
+  const badgeEl = document.getElementById('icalStatusBadge');
+  const genBtn = document.getElementById('icalGenerateBtn');
+  const revokeBtn = document.getElementById('icalRevokeBtn');
+  if (!modal || !badgeEl || !genBtn || !revokeBtn) return;
+
+  modal.classList.remove('hidden');
+  if (!navigator.onLine) {
+    updateIcalUi({ enabled: false, offline: true });
+    return;
+  }
+
+  badgeEl.textContent = 'Checking…';
+  badgeEl.className = 'pill';
+  genBtn.disabled = true;
+  revokeBtn.disabled = true;
+
+  try {
+    const status = await api.getIcalStatus();
+    updateIcalUi({ enabled: status.enabled, createdAt: status.createdAt });
+  } catch (err) {
+    badgeEl.textContent = err.message || 'Unable to load feed status';
+    badgeEl.className = 'pill pill-danger';
+    genBtn.disabled = false;
+    revokeBtn.classList.add('hidden');
+  }
 }
 
 async function openBackupModal() {
@@ -247,6 +351,7 @@ function initAuth() {
     const prevUserId = store.user?.id;
     await api.logout().catch(() => {});
     clearOfflineCache(prevUserId);
+    resetReminders();
     resetPomodoro();
     resetSessionState();
     notify();
@@ -286,9 +391,82 @@ function initPwaAndNetwork() {
     showToast('Offline mode active. Changes are queued locally.');
   });
 
+  window.addEventListener('pagehide', () => {
+    flushOnExit();
+  });
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') {
+      flushOnExit();
+    }
+  });
+
   document.getElementById('syncStatus')?.addEventListener('click', () => {
     if (['offline', 'queued', 'error'].includes(store.syncStatus)) {
       syncOfflineQueue();
+    }
+  });
+}
+
+function initIcalModal() {
+  document.getElementById('openIcalBtn')?.addEventListener('click', openIcalModal);
+  document.getElementById('calIcalBtn')?.addEventListener('click', openIcalModal);
+
+  document.getElementById('icalGenerateBtn')?.addEventListener('click', async () => {
+    if (icalFeedEnabled) {
+      const ok = confirm(
+        'Rotate Calendar Feed URL? The previous subscription URL will stop working immediately.'
+      );
+      if (!ok) return;
+    }
+
+    const genBtn = document.getElementById('icalGenerateBtn');
+    const urlInput = document.getElementById('icalUrlInput');
+    const copyBox = document.getElementById('icalCopyBox');
+    if (!genBtn || !urlInput || !copyBox) return;
+
+    genBtn.disabled = true;
+    try {
+      const res = await api.rotateIcalToken();
+      urlInput.value = res.url || '';
+      copyBox.classList.remove('hidden');
+      updateIcalUi({ enabled: true, createdAt: res.createdAt });
+      showToast('Feed URL generated. Copy it now — shown once.');
+    } catch (err) {
+      showToast(err.message || 'Could not generate feed URL.');
+    } finally {
+      genBtn.disabled = false;
+    }
+  });
+
+  document.getElementById('icalCopyBtn')?.addEventListener('click', async () => {
+    const urlInput = document.getElementById('icalUrlInput');
+    const url = urlInput?.value || '';
+    if (!url) return;
+    try {
+      await navigator.clipboard.writeText(url);
+      showToast('Calendar feed URL copied.');
+    } catch {
+      urlInput.focus();
+      urlInput.select();
+      showToast('Select and copy the URL manually.');
+    }
+  });
+
+  document.getElementById('icalRevokeBtn')?.addEventListener('click', async () => {
+    const ok = confirm('Revoke your Calendar Feed? Any subscribed calendar apps will stop syncing.');
+    if (!ok) return;
+    const revokeBtn = document.getElementById('icalRevokeBtn');
+    if (revokeBtn) revokeBtn.disabled = true;
+    try {
+      await api.revokeIcalToken();
+      clearIcalSecret();
+      updateIcalUi({ enabled: false });
+      showToast('Calendar feed revoked.');
+    } catch (err) {
+      showToast(err.message || 'Could not revoke feed.');
+    } finally {
+      if (revokeBtn) revokeBtn.disabled = false;
     }
   });
 }
@@ -348,6 +526,11 @@ function initGlobalControls() {
     accountBtn.setAttribute('aria-expanded', String(isHidden));
   });
 
+  document.getElementById('accountRitualBtn')?.addEventListener('click', () => {
+    closeMenus();
+    openRitualModal();
+  });
+
   document.getElementById('mobileBottomNav')?.addEventListener('click', (e) => {
     const btn = e.target.closest('button[data-mob]');
     if (!btn) return;
@@ -374,10 +557,13 @@ function initGlobalControls() {
     }
     const closeBtn = e.target.closest('[data-close]');
     if (closeBtn) {
-      document.getElementById(closeBtn.dataset.close)?.classList.add('hidden');
+      const targetId = closeBtn.dataset.close;
+      if (targetId === 'icalModal') clearIcalSecret();
+      document.getElementById(targetId)?.classList.add('hidden');
       return;
     }
     if (e.target.classList.contains('modal-backdrop') && e.target.id !== 'conflictModal') {
+      if (e.target.id === 'icalModal') clearIcalSecret();
       e.target.classList.add('hidden');
     }
   });
@@ -385,6 +571,7 @@ function initGlobalControls() {
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       closeMenus();
+      clearIcalSecret();
       document.querySelectorAll('.modal-backdrop:not(#conflictModal)').forEach((m) => {
         m.classList.add('hidden');
       });
@@ -487,12 +674,17 @@ async function boot() {
   initAuth();
   initPwaAndNetwork();
   initGlobalControls();
+  initIcalModal();
   initPomodoro();
   initBoard();
   initCalendar();
   initAnalytics();
   initDiary();
+  initRitual();
+  initPalette();
+  initReminders();
   onSessionExpired(() => {
+    resetReminders();
     resetPomodoro();
   });
   subscribe(renderShell);

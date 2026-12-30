@@ -96,7 +96,7 @@ function createTestableD1(sqlite) {
 let sqlite;
 let env;
 
-async function call(pathname, { method = 'GET', cookie, body, headers = {}, origin, envOverride } = {}) {
+async function callRaw(pathname, { method = 'GET', cookie, body, headers = {}, origin, envOverride } = {}) {
   const reqHeaders = new Headers(headers);
   if (cookie) reqHeaders.set('Cookie', cookie);
   if (origin) reqHeaders.set('Origin', origin);
@@ -109,8 +109,13 @@ async function call(pathname, { method = 'GET', cookie, body, headers = {}, orig
     body: body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body)
   });
   const res = await worker.fetch(req, envOverride ? { ...env, ...envOverride } : env);
-  const data = await res.json();
-  return { status: res.status, headers: res.headers, data };
+  const text = await res.text();
+  return { status: res.status, headers: res.headers, text };
+}
+
+async function call(pathname, opts = {}) {
+  const res = await callRaw(pathname, opts);
+  return { status: res.status, headers: res.headers, data: JSON.parse(res.text) };
 }
 
 function extractCookie(res) {
@@ -126,7 +131,9 @@ before(() => {
   sqlite = new Database(':memory:');
   sqlite.pragma('foreign_keys = ON');
   const migrationSql = fs.readFileSync(path.resolve('migrations/0001_init.sql'), 'utf8');
+  const migrationIcalSql = fs.readFileSync(path.resolve('migrations/0002_ical_tokens.sql'), 'utf8');
   sqlite.exec(migrationSql);
+  sqlite.exec(migrationIcalSql);
   env = {
     DB: createTestableD1(sqlite),
     ALLOW_REGISTRATION: 'true',
@@ -366,5 +373,174 @@ describe('Cloudflare Worker + D1 Backend', () => {
       if (lastStatus === 429) break;
     }
     assert.equal(lastStatus, 429);
+  });
+
+  it('supports extended state validation and iCal token create/rotate/revoke/isolation', async () => {
+    const regAlice = await call('/api/auth/register', {
+      method: 'POST',
+      headers: { 'CF-Connecting-IP': '203.0.113.71' },
+      body: { username: 'ical_alice', password: 'strong-password-123' }
+    });
+    assert.equal(regAlice.status, 201);
+    const aliceCookie = extractCookie(regAlice);
+
+    const regBob = await call('/api/auth/register', {
+      method: 'POST',
+      headers: { 'CF-Connecting-IP': '203.0.113.72' },
+      body: { username: 'ical_bob', password: 'strong-password-123' }
+    });
+    assert.equal(regBob.status, 201);
+    const bobCookie = extractCookie(regBob);
+
+    // Unauthenticated & CSRF protections
+    assert.equal((await call('/api/ical/status')).status, 401);
+    assert.equal((await call('/api/ical/token', { method: 'POST' })).status, 401);
+    assert.equal((await call('/api/ical/token', { method: 'DELETE' })).status, 401);
+    assert.equal(
+      (
+        await call('/api/ical/token', {
+          method: 'POST',
+          cookie: aliceCookie,
+          origin: 'https://evil.example'
+        })
+      ).status,
+      403
+    );
+
+    // Reject non-object checkIns and non-array focusSessions with 400
+    assert.equal(
+      (await call('/api/state', { method: 'PUT', cookie: aliceCookie, body: { state: { checkIns: [] } } })).status,
+      400
+    );
+    assert.equal(
+      (await call('/api/state', { method: 'PUT', cookie: aliceCookie, body: { state: { focusSessions: {} } } })).status,
+      400
+    );
+
+    const today = new Date().toISOString().slice(0, 10);
+    assert.equal(
+      (
+        await call('/api/state', {
+          method: 'PUT',
+          cookie: aliceCookie,
+          body: {
+            expectedVersion: 1,
+            state: {
+              habits: [
+                { id: 'ah1', name: 'Alice Morning Run', time: '07:00', daysOfWeek: [1, 3, 5], sortOrder: 2 },
+                { id: 'ah2', name: 'Alice Archived', time: '08:00', archived: true }
+              ],
+              calendarGoals: [
+                {
+                  id: 'ag1',
+                  title: 'Alice Public Goal',
+                  date: today,
+                  time: '15:00',
+                  recurrence: 'weekly',
+                  priority: true,
+                  ritualDate: today,
+                  subtasks: [{ id: 's1', title: 'Step 1', done: false }],
+                  notes: 'ALICE_SECRET_GOAL_NOTE'
+                }
+              ],
+              diaryNotes: [{ id: 'ad1', date: today, title: 'ALICE_DIARY', body: 'PRIVATE_DIARY_TEXT' }],
+              checkIns: { [today]: { mood: 4, energy: 3, note: 'PRIVATE_MOOD_NOTE', mode: 'morning', topIds: ['ag1'] } },
+              focusSessions: [{ id: 'af1', date: today, minutes: 50, distractions: 2, note: 'PRIVATE_FOCUS_NOTE', goalId: 'ag1' }],
+              settings: { pomoAutoCompleteGoal: true, pomoNotify: false, statsRangeDays: 90, remindersEnabled: true }
+            }
+          }
+        })
+      ).status,
+      200
+    );
+
+    assert.equal(
+      (
+        await call('/api/state', {
+          method: 'PUT',
+          cookie: bobCookie,
+          body: {
+            expectedVersion: 1,
+            state: { calendarGoals: [{ id: 'bg1', title: 'Bob Only Goal', date: today }] }
+          }
+        })
+      ).status,
+      200
+    );
+
+    // Initial status
+    const st0 = await call('/api/ical/status', { cookie: aliceCookie });
+    assert.equal(st0.status, 200);
+    assert.deepEqual(st0.data, { enabled: false, createdAt: null });
+
+    // Create token (hashed in DB, plaintext only returned once)
+    const created = await call('/api/ical/token', { method: 'POST', cookie: aliceCookie });
+    assert.equal(created.status, 201);
+    assert.match(created.data.token, /^[0-9a-f]{64}$/);
+    assert.equal(created.data.url, `https://ritualflow.example/api/cal/${created.data.token}.ics`);
+
+    const storedRow = sqlite.prepare('SELECT token_hash FROM ical_tokens').get();
+    assert.notEqual(storedRow.token_hash, created.data.token);
+    assert.match(storedRow.token_hash, /^[0-9a-f]{64}$/);
+
+    const st1 = await call('/api/ical/status', { cookie: aliceCookie });
+    assert.equal(st1.data.enabled, true);
+    assert.equal(st1.data.createdAt, created.data.createdAt);
+    assert.equal('token' in st1.data, false);
+    assert.equal('token_hash' in st1.data, false);
+
+    // Invalid token returns 404 immediately without touching auth_attempts
+    const attemptsBefore = sqlite.prepare('SELECT COUNT(*) AS c FROM auth_attempts WHERE bucket_key LIKE ?').get('ical:%').c;
+    assert.equal((await callRaw('/api/cal/not-a-valid-token.ics')).status, 404);
+    assert.equal((await callRaw(`/api/cal/${'A'.repeat(64)}.ics`)).status, 404);
+    const attemptsAfter = sqlite.prepare('SELECT COUNT(*) AS c FROM auth_attempts WHERE bucket_key LIKE ?').get('ical:%').c;
+    assert.equal(attemptsAfter, attemptsBefore);
+
+    // Valid feed returns RFC 5545 headers, no cookies, no private notes, no Bob data
+    const feed1 = await callRaw(`/api/cal/${created.data.token}.ics`);
+    assert.equal(feed1.status, 200);
+    assert.equal(feed1.headers.get('content-type'), 'text/calendar; charset=utf-8');
+    assert.equal(feed1.headers.get('cache-control'), 'no-store');
+    assert.equal(feed1.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(feed1.headers.get('content-disposition'), 'inline; filename="ritualflow.ics"');
+    assert.equal(feed1.headers.get('set-cookie'), null);
+    assert.ok(feed1.text.includes('SUMMARY:Alice Public Goal\r\n'));
+    assert.ok(feed1.text.includes('SUMMARY:Alice Morning Run\r\n'));
+    for (const secret of [
+      'Alice Archived',
+      'Bob Only Goal',
+      'ALICE_SECRET_GOAL_NOTE',
+      'ALICE_DIARY',
+      'PRIVATE_DIARY_TEXT',
+      'PRIVATE_MOOD_NOTE',
+      'PRIVATE_FOCUS_NOTE',
+      'ical_alice'
+    ]) {
+      assert.equal(feed1.text.includes(secret), false, `Feed leaked: ${secret}`);
+    }
+
+    // Bob's feed is completely isolated
+    const bobToken = (await call('/api/ical/token', { method: 'POST', cookie: bobCookie })).data.token;
+    const bobFeed = await callRaw(`/api/cal/${bobToken}.ics`);
+    assert.equal(bobFeed.status, 200);
+    assert.ok(bobFeed.text.includes('Bob Only Goal'));
+    assert.equal(bobFeed.text.includes('Alice Public Goal'), false);
+
+    // Rotation immediately invalidates old token
+    const rotated = await call('/api/ical/token', { method: 'POST', cookie: aliceCookie });
+    assert.equal(rotated.status, 201);
+    assert.notEqual(rotated.data.token, created.data.token);
+    assert.equal((await callRaw(`/api/cal/${created.data.token}.ics`)).status, 404);
+    assert.equal((await callRaw(`/api/cal/${rotated.data.token}.ics`)).status, 200);
+
+    // Revoke immediately disables feed
+    const revoked = await call('/api/ical/token', { method: 'DELETE', cookie: aliceCookie });
+    assert.equal(revoked.status, 200);
+    assert.deepEqual(revoked.data, { ok: true });
+    assert.equal((await callRaw(`/api/cal/${rotated.data.token}.ics`)).status, 404);
+    assert.deepEqual((await call('/api/ical/status', { cookie: aliceCookie })).data, {
+      enabled: false,
+      createdAt: null
+    });
   });
 });

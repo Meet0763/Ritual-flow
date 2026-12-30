@@ -4,6 +4,13 @@ import { getStartOfWeekMonday, isPlainObject, sanitizeHexColor, toDateKey, uid }
 const CACHE_PREFIX = 'rf_offline_v1:';
 const LAST_USER_KEY = 'rf_last_user_id';
 const VALID_ROUTINES = new Set(['morning', 'afternoon', 'evening', 'anytime']);
+const VALID_RECURRENCES = new Set(['', 'daily', 'weekdays', 'weekly', 'monthly']);
+const VALID_RITUAL_MODES = new Set(['', 'morning', 'evening']);
+const VALID_POMO_PRESETS = new Set(['25/5/15', '50/10/20', '15/3/10']);
+const VALID_STATS_RANGES = new Set([30, 90, 365]);
+const MAX_SUBTASKS = 25;
+const MAX_CHECKINS = 1500;
+const MAX_FOCUS_SESSIONS = 500;
 const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const TIME_HM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 const MAX_TOASTS = 3;
@@ -16,6 +23,22 @@ let pendingSave = false;
 let saveRevision = 0;
 let activeSavePromise = null;
 
+function sliceCodePoints(str, max) {
+  return Array.from(str).slice(0, max).join('');
+}
+
+function normalizeDaysOfWeek(rawDays) {
+  if (!Array.isArray(rawDays)) return [0, 1, 2, 3, 4, 5, 6];
+  const uniq = new Set();
+  for (const val of rawDays) {
+    const n = Number(val);
+    if (Number.isInteger(n) && n >= 0 && n <= 6 && val !== '' && val !== null && typeof val !== 'boolean') {
+      uniq.add(n);
+    }
+  }
+  return uniq.size > 0 ? [...uniq].sort((a, b) => a - b) : [0, 1, 2, 3, 4, 5, 6];
+}
+
 export const store = {
   user: null,
   state: normalizeState({}),
@@ -27,6 +50,8 @@ export const store = {
   activeTab: 'board',
   routineFilter: 'all',
   calendarFilter: 'all',
+  showArchived: false,
+  diaryFilter: 'all',
   searchQuery: '',
   selectedWeekStart: getStartOfWeekMonday(),
   selectedDate: toDateKey(),
@@ -41,7 +66,7 @@ export function normalizeState(raw = {}) {
   const habits = Array.isArray(safeRaw.habits)
     ? safeRaw.habits
         .filter(isPlainObject)
-        .map((h) => {
+        .map((h, idx) => {
           const rawLogs = {
             ...(isPlainObject(h.history) ? h.history : {}),
             ...(isPlainObject(h.logs) ? h.logs : {})
@@ -54,6 +79,16 @@ export function normalizeState(raw = {}) {
           }
           const dailyTarget = Number(h.dailyTarget ?? h.targetPerDay ?? 1);
           const weeklyGoal = Number(h.weeklyGoal ?? 6);
+          const rawSortOrder = h.sortOrder;
+          const sortOrderNum = Number(rawSortOrder);
+          const sortOrder =
+            rawSortOrder !== undefined &&
+            rawSortOrder !== null &&
+            rawSortOrder !== '' &&
+            typeof rawSortOrder !== 'boolean' &&
+            Number.isFinite(sortOrderNum)
+              ? Math.min(10000, Math.max(0, Math.round(sortOrderNum)))
+              : Math.min(10000, idx);
           return {
             id: typeof h.id === 'string' && h.id && h.id.length <= 64 ? h.id : uid('hab'),
             name: typeof h.name === 'string' && h.name.trim() ? h.name : 'Untitled Habit',
@@ -64,6 +99,8 @@ export function normalizeState(raw = {}) {
             routine: VALID_ROUTINES.has(h.routine) ? h.routine : 'anytime',
             time: typeof h.time === 'string' && TIME_HM_RE.test(h.time) ? h.time : '',
             miniFloor: typeof h.miniFloor === 'string' ? h.miniFloor : '',
+            daysOfWeek: normalizeDaysOfWeek(h.daysOfWeek),
+            sortOrder,
             archived: Boolean(h.archived),
             logs: cleanLogs
           };
@@ -85,6 +122,21 @@ export function normalizeState(raw = {}) {
         : typeof g.targetDate === 'string' && DATE_KEY_RE.test(g.targetDate)
           ? g.targetDate
           : toDateKey();
+      const subtasks = Array.isArray(g.subtasks)
+        ? g.subtasks
+            .filter(isPlainObject)
+            .slice(0, MAX_SUBTASKS)
+            .map((st) => {
+              const rawStId = typeof st.id === 'string' && st.id.length <= 64 ? st.id.trim() : '';
+              const title = typeof st.title === 'string' ? sliceCodePoints(st.title.trim(), 120) : '';
+              return {
+                id: rawStId || uid('sub'),
+                title,
+                done: Boolean(st.done)
+              };
+            })
+            .filter((st) => st.title.length > 0)
+        : [];
       return {
         id: typeof g.id === 'string' && g.id && g.id.length <= 64 ? g.id : uid('goal'),
         title: typeof g.title === 'string' && g.title.trim() ? g.title : typeof g.text === 'string' && g.text.trim() ? g.text : 'Untitled Goal',
@@ -93,7 +145,11 @@ export function normalizeState(raw = {}) {
         time: typeof g.time === 'string' && TIME_HM_RE.test(g.time) ? g.time : '',
         done: Boolean(g.done ?? g.completed),
         notes: typeof g.notes === 'string' ? g.notes : '',
-        pomodoros: Number.isFinite(pomodoros) && pomodoros >= 0 ? Math.floor(pomodoros) : 0
+        pomodoros: Number.isFinite(pomodoros) && pomodoros >= 0 ? Math.floor(pomodoros) : 0,
+        recurrence: VALID_RECURRENCES.has(g.recurrence) ? g.recurrence : '',
+        subtasks,
+        priority: Boolean(g.priority),
+        ritualDate: typeof g.ritualDate === 'string' && DATE_KEY_RE.test(g.ritualDate) ? g.ritualDate : ''
       };
     });
 
@@ -118,16 +174,79 @@ export function normalizeState(raw = {}) {
     }
   }
 
+  const checkIns = {};
+  if (isPlainObject(safeRaw.checkIns)) {
+    const validEntries = Object.entries(safeRaw.checkIns)
+      .filter(([k, v]) => DATE_KEY_RE.test(k) && isPlainObject(v))
+      .sort(([a], [b]) => a.localeCompare(b))
+      .slice(-MAX_CHECKINS);
+
+    for (const [dateKey, entry] of validEntries) {
+      const moodNum = Number(entry.mood);
+      const energyNum = Number(entry.energy);
+      const topIds = [];
+      if (Array.isArray(entry.topIds)) {
+        const seen = new Set();
+        for (const rawId of entry.topIds) {
+          if (topIds.length >= 3) break;
+          if (typeof rawId !== 'string') continue;
+          const cleanId = rawId.trim();
+          if (!cleanId || cleanId.length > 64 || seen.has(cleanId)) continue;
+          seen.add(cleanId);
+          topIds.push(cleanId);
+        }
+      }
+      checkIns[dateKey] = {
+        mood: Number.isFinite(moodNum) ? Math.min(5, Math.max(0, Math.round(moodNum))) : 0,
+        energy: Number.isFinite(energyNum) ? Math.min(5, Math.max(0, Math.round(energyNum))) : 0,
+        note: typeof entry.note === 'string' ? sliceCodePoints(entry.note.trim(), 500) : '',
+        mode: VALID_RITUAL_MODES.has(entry.mode) ? entry.mode : '',
+        topIds,
+        updatedAt: typeof entry.updatedAt === 'string' ? sliceCodePoints(entry.updatedAt, 40) : ''
+      };
+    }
+  }
+
+  const focusSessions = Array.isArray(safeRaw.focusSessions)
+    ? safeRaw.focusSessions
+        .filter(isPlainObject)
+        .slice(-MAX_FOCUS_SESSIONS)
+        .map((s) => {
+          const rawId = typeof s.id === 'string' && s.id.length <= 64 ? s.id.trim() : '';
+          const minsNum = Number(s.minutes);
+          const distNum = Number(s.distractions);
+          return {
+            id: rawId || uid('foc'),
+            date: typeof s.date === 'string' && DATE_KEY_RE.test(s.date) ? s.date : toDateKey(),
+            minutes: Number.isFinite(minsNum) ? Math.min(300, Math.max(1, Math.round(minsNum))) : 25,
+            distractions: Number.isFinite(distNum) ? Math.min(99, Math.max(0, Math.round(distNum))) : 0,
+            note: typeof s.note === 'string' ? sliceCodePoints(s.note.trim(), 300) : '',
+            habitId: typeof s.habitId === 'string' && s.habitId.length <= 64 ? s.habitId.trim() : '',
+            goalId: typeof s.goalId === 'string' && s.goalId.length <= 64 ? s.goalId.trim() : '',
+            createdAt: typeof s.createdAt === 'string' ? sliceCodePoints(s.createdAt, 40) : new Date().toISOString()
+          };
+        })
+    : [];
+
+  const rawSettings = isPlainObject(safeRaw.settings) ? safeRaw.settings : {};
+  const statsRangeNum = Number(rawSettings.statsRangeDays);
+
   return {
     ...safeRaw,
     habits,
     calendarGoals,
     diaryNotes,
     focusMinutesByDate,
+    checkIns,
+    focusSessions,
     settings: {
-      pomoPreset: '50/10/20',
-      autoStartBreak: false,
-      ...(isPlainObject(safeRaw.settings) ? safeRaw.settings : {})
+      ...rawSettings,
+      pomoPreset: VALID_POMO_PRESETS.has(rawSettings.pomoPreset) ? rawSettings.pomoPreset : '50/10/20',
+      autoStartBreak: Boolean(rawSettings.autoStartBreak),
+      pomoAutoCompleteGoal: Boolean(rawSettings.pomoAutoCompleteGoal),
+      pomoNotify: rawSettings.pomoNotify === undefined ? true : Boolean(rawSettings.pomoNotify),
+      statsRangeDays: VALID_STATS_RANGES.has(statsRangeNum) ? statsRangeNum : 30,
+      remindersEnabled: Boolean(rawSettings.remindersEnabled)
     }
   };
 }
@@ -155,6 +274,8 @@ export function resetSessionState() {
   store.activeTab = 'board';
   store.routineFilter = 'all';
   store.calendarFilter = 'all';
+  store.showArchived = false;
+  store.diaryFilter = 'all';
   store.searchQuery = '';
   store.selectedWeekStart = getStartOfWeekMonday();
   store.selectedDate = toDateKey();
@@ -390,6 +511,14 @@ export async function flushSave() {
 
   activeSavePromise = runLoop();
   return activeSavePromise;
+}
+
+export function flushOnExit() {
+  if (!store.user) return;
+  persistOfflineCache();
+  if (store.dirty && !store.conflict && navigator.onLine) {
+    flushSave().catch(() => {});
+  }
 }
 
 export async function syncOfflineQueue() {

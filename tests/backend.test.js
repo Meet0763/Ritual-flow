@@ -357,4 +357,133 @@ describe('RitualFlow Hardened Backend', () => {
     assert.equal(loaded.data.state.settings.pomoPreset, '50/10/20');
     assert.equal(loaded.data.state.settings.autoStartBreak, true);
   });
+
+  it('supports extended state validation and iCal token create/rotate/revoke/isolation (Express parity)', async () => {
+    assert.equal((await api('/api/ical/status')).status, 401);
+    assert.equal((await api('/api/ical/token', { method: 'POST' })).status, 401);
+    assert.equal((await api('/api/ical/token', { method: 'DELETE' })).status, 401);
+
+    const crossOrigin = await fetch(`${baseUrl}/api/ical/token`, {
+      method: 'POST',
+      headers: { Cookie: cookieA, Origin: 'https://evil.example' }
+    });
+    assert.equal(crossOrigin.status, 403);
+
+    const badCheckIns = await api('/api/state', {
+      method: 'PUT',
+      cookie: cookieA,
+      body: { state: { checkIns: [] } }
+    });
+    assert.equal(badCheckIns.status, 400);
+
+    const badSessions = await api('/api/state', {
+      method: 'PUT',
+      cookie: cookieA,
+      body: { state: { focusSessions: 'not-an-array' } }
+    });
+    assert.equal(badSessions.status, 400);
+
+    const today = new Date().toISOString().slice(0, 10);
+    const saveA = await api('/api/state', {
+      method: 'PUT',
+      cookie: cookieA,
+      body: {
+        state: {
+          habits: [{ id: 'ea_h1', name: 'Express Run', time: '06:30', daysOfWeek: [1, 3, 5], sortOrder: 1 }],
+          calendarGoals: [
+            {
+              id: 'ea_g1',
+              title: 'Express Public Goal',
+              date: today,
+              time: '11:00',
+              recurrence: 'daily',
+              priority: true,
+              ritualDate: today,
+              subtasks: [{ id: 's1', title: 'Draft', done: true }],
+              notes: 'EXPRESS_SECRET_NOTE'
+            }
+          ],
+          diaryNotes: [{ id: 'd1', date: today, title: 'EXPRESS_DIARY', body: 'SECRET_DIARY' }],
+          checkIns: { [today]: { mood: 5, energy: 4, note: 'SECRET_MOOD', mode: 'evening' } },
+          focusSessions: [{ id: 'f1', date: today, minutes: 45, distractions: 0, note: 'SECRET_FOCUS' }],
+          settings: { pomoAutoCompleteGoal: true, pomoNotify: false, statsRangeDays: 365, remindersEnabled: true }
+        }
+      }
+    });
+    assert.equal(saveA.status, 200);
+
+    // Ensure User B has distinct data (re-login teammate because prior test logged out)
+    const loginB = await api('/api/auth/login', {
+      method: 'POST',
+      body: { username: 'teammate', password: 'another-strong-password' }
+    });
+    assert.equal(loginB.status, 200);
+    const activeCookieB = extractCookie(loginB);
+    await api('/api/state', {
+      method: 'PUT',
+      cookie: activeCookieB,
+      body: { state: { calendarGoals: [{ id: 'eb_g1', title: 'Teammate Only Goal', date: today }] } }
+    });
+
+    const st0 = await api('/api/ical/status', { cookie: cookieA });
+    assert.deepEqual(st0.data, { enabled: false, createdAt: null });
+
+    const created = await api('/api/ical/token', { method: 'POST', cookie: cookieA });
+    assert.equal(created.status, 201);
+    assert.match(created.data.token, /^[0-9a-f]{64}$/);
+    assert.equal(created.data.url, `${baseUrl}/api/cal/${created.data.token}.ics`);
+
+    const st1 = await api('/api/ical/status', { cookie: cookieA });
+    assert.equal(st1.data.enabled, true);
+    assert.equal(st1.data.createdAt, created.data.createdAt);
+    assert.equal('token' in st1.data, false);
+
+    // Invalid tokens return 404
+    assert.equal((await fetch(`${baseUrl}/api/cal/invalid.ics`)).status, 404);
+    assert.equal((await fetch(`${baseUrl}/api/cal/${'F'.repeat(64)}.ics`)).status, 404);
+
+    // Valid feed headers, content, privacy & isolation
+    const feedRes = await fetch(`${baseUrl}/api/cal/${created.data.token}.ics`);
+    assert.equal(feedRes.status, 200);
+    assert.equal(feedRes.headers.get('content-type'), 'text/calendar; charset=utf-8');
+    assert.equal(feedRes.headers.get('cache-control'), 'no-store');
+    assert.equal(feedRes.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(feedRes.headers.get('content-disposition'), 'inline; filename="ritualflow.ics"');
+    assert.equal(feedRes.headers.get('set-cookie'), null);
+
+    const ics = await feedRes.text();
+    assert.ok(ics.includes('SUMMARY:Express Public Goal\r\n'));
+    assert.ok(ics.includes('SUMMARY:Express Run\r\n'));
+    for (const secret of [
+      'Teammate Only Goal',
+      'EXPRESS_SECRET_NOTE',
+      'EXPRESS_DIARY',
+      'SECRET_DIARY',
+      'SECRET_MOOD',
+      'SECRET_FOCUS',
+      'alex'
+    ]) {
+      assert.equal(ics.includes(secret), false, `Feed leaked: ${secret}`);
+    }
+
+    const tokenB = (await api('/api/ical/token', { method: 'POST', cookie: activeCookieB })).data.token;
+    const feedB = await (await fetch(`${baseUrl}/api/cal/${tokenB}.ics`)).text();
+    assert.ok(feedB.includes('Teammate Only Goal'));
+    assert.equal(feedB.includes('Express Public Goal'), false);
+
+    // Rotation invalidates old token
+    const rotated = await api('/api/ical/token', { method: 'POST', cookie: cookieA });
+    assert.equal(rotated.status, 201);
+    assert.equal((await fetch(`${baseUrl}/api/cal/${created.data.token}.ics`)).status, 404);
+    assert.equal((await fetch(`${baseUrl}/api/cal/${rotated.data.token}.ics`)).status, 200);
+
+    // Revoke disables feed
+    const revoked = await api('/api/ical/token', { method: 'DELETE', cookie: cookieA });
+    assert.equal(revoked.status, 200);
+    assert.equal((await fetch(`${baseUrl}/api/cal/${rotated.data.token}.ics`)).status, 404);
+    assert.deepEqual((await api('/api/ical/status', { cookie: cookieA })).data, {
+      enabled: false,
+      createdAt: null
+    });
+  });
 });

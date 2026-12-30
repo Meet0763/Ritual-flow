@@ -1,11 +1,14 @@
 import { mutateState, showToast, store } from './state.js';
-import { escapeHtml, getLogValue, toDateKey } from './utils.js';
+import { requestNotificationPermission } from './reminders.js';
+import { escapeHtml, getLogValue, getNextRecurrenceDate, toDateKey, uid } from './utils.js';
 
 const PRESETS = {
   '25/5/15': { focus: 25, short: 5, long: 15 },
   '50/10/20': { focus: 50, short: 10, long: 20 },
   '15/3/10': { focus: 15, short: 3, long: 10 }
 };
+const MAX_FOCUS_SESSIONS = 500;
+const MAX_SESSION_NOTE = 300;
 
 let sharedAudioCtx = null;
 let lastCycleRenderKey = '';
@@ -14,6 +17,7 @@ let lastGoalOptionsHtml = '';
 let lastRenderedClock = '';
 let lastRenderedPhase = '';
 let lastRenderedRunning = null;
+let lastRenderedDistractions = -1;
 
 const pomo = {
   preset: '50/10/20',
@@ -22,6 +26,8 @@ const pomo = {
   endTimeMs: null,
   running: false,
   cycleCount: 0, // 0..3 within a 4-Pomodoro set
+  distractions: 0,
+  lastCompletedSessionId: '',
   selectedHabitId: '',
   habitAutoPicked: false,
   selectedGoalId: '',
@@ -41,6 +47,10 @@ function formatClock(totalSec) {
   const m = Math.floor(totalSec / 60);
   const s = totalSec % 60;
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+function clampCodePoints(str, max) {
+  return Array.from(String(str || '')).slice(0, max).join('');
 }
 
 function ensureAudioContext() {
@@ -80,6 +90,57 @@ function playChime() {
   }
 }
 
+function sendDesktopNotification(title, body) {
+  try {
+    if (store.state.settings?.pomoNotify === false) return;
+    if (!('Notification' in window) || Notification.permission !== 'granted') return;
+    new Notification(title, { body });
+  } catch {
+    // Ignore notification restrictions
+  }
+}
+
+function spawnNextRecurringGoalInState(s, goal) {
+  if (!goal?.recurrence) return '';
+  const nextDate = getNextRecurrenceDate(goal.date, goal.recurrence);
+  if (!nextDate) return '';
+  const normTitle = goal.title.trim().toLowerCase();
+  const duplicate = s.calendarGoals.some(
+    (g) => g.date === nextDate && g.title.trim().toLowerCase() === normTitle
+  );
+  if (duplicate) return '';
+  const nextSubtasks = Array.isArray(goal.subtasks)
+    ? goal.subtasks.map((st) => ({ id: uid('sub'), title: st.title, done: false }))
+    : [];
+  s.calendarGoals.push({
+    id: uid('goal'),
+    title: goal.title,
+    category: goal.category || 'Study',
+    date: nextDate,
+    time: goal.time || '',
+    notes: goal.notes || '',
+    recurrence: goal.recurrence,
+    subtasks: nextSubtasks,
+    priority: false,
+    ritualDate: '',
+    done: false,
+    pomodoros: 0
+  });
+  return nextDate;
+}
+
+function showSessionNotePrompt(visible) {
+  const wrap = document.getElementById('pomoSessionNoteWrap');
+  const input = document.getElementById('pomoSessionNoteInput');
+  if (!wrap) return;
+  wrap.classList.toggle('hidden', !visible);
+  if (visible && input) {
+    input.value = '';
+    setPopoverOpen(true);
+    setTimeout(() => input.focus(), 40);
+  }
+}
+
 function stopTimer() {
   if (pomo.timerId) {
     clearInterval(pomo.timerId);
@@ -108,11 +169,23 @@ function syncClockFromWallTime() {
 function startTimer() {
   if (pomo.running) return;
   ensureAudioContext();
+  if (pomo.phase === 'focus' && pomo.remainingSec === getPhaseDurationSec('focus')) {
+    pomo.distractions = 0;
+  }
   pomo.running = true;
   pomo.endTimeMs = Date.now() + pomo.remainingSec * 1000;
-  // Poll faster than 1s against wall-clock time so background tab throttling never drifts the timer
   pomo.timerId = setInterval(syncClockFromWallTime, 250);
   renderPomodoroUI();
+}
+
+export function togglePomodoroTimer() {
+  if (pomo.running) {
+    stopTimer();
+    renderPomodoroUI();
+  } else {
+    startTimer();
+  }
+  return pomo.running;
 }
 
 function completePhase(logWork) {
@@ -126,10 +199,28 @@ function completePhase(logWork) {
       const minutes = durations.focus;
       const habitId = pomo.selectedHabitId;
       const goalId = pomo.selectedGoalId;
+      const distractions = Math.min(99, Math.max(0, pomo.distractions));
+      const sessionId = uid('foc');
+      pomo.lastCompletedSessionId = sessionId;
 
       mutateState(
         (s) => {
           s.focusMinutesByDate[today] = Number(s.focusMinutesByDate[today] || 0) + minutes;
+
+          if (!Array.isArray(s.focusSessions)) s.focusSessions = [];
+          s.focusSessions.push({
+            id: sessionId,
+            date: today,
+            minutes,
+            distractions,
+            note: '',
+            habitId: habitId || '',
+            goalId: goalId || '',
+            createdAt: new Date().toISOString()
+          });
+          if (s.focusSessions.length > MAX_FOCUS_SESSIONS) {
+            s.focusSessions = s.focusSessions.slice(-MAX_FOCUS_SESSIONS);
+          }
 
           if (habitId) {
             const habit = s.habits.find((h) => h.id === habitId);
@@ -144,7 +235,10 @@ function completePhase(logWork) {
             const goal = s.calendarGoals.find((g) => g.id === goalId);
             if (goal) {
               goal.pomodoros = Number(goal.pomodoros || 0) + 1;
-              goal.done = true;
+              if (s.settings?.pomoAutoCompleteGoal && !goal.done) {
+                goal.done = true;
+                spawnNextRecurringGoalInState(s, goal);
+              }
             }
           }
         },
@@ -152,8 +246,11 @@ function completePhase(logWork) {
       );
 
       showToast(`Focus complete (+${minutes}m logged). Time for a break.`);
+      sendDesktopNotification('Focus block complete!', `+${minutes}m logged. Time for a break.`);
+      showSessionNotePrompt(true);
     }
 
+    pomo.distractions = 0;
     pomo.cycleCount += 1;
     if (pomo.cycleCount >= 4) {
       pomo.phase = 'long';
@@ -165,8 +262,10 @@ function completePhase(logWork) {
     if (logWork) {
       playChime();
       showToast('Break finished. Ready for the next focus block.');
+      sendDesktopNotification('Break finished', 'Ready for the next focus block.');
     }
     pomo.phase = 'focus';
+    pomo.distractions = 0;
   }
 
   pomo.remainingSec = getPhaseDurationSec();
@@ -183,6 +282,8 @@ export function resetPomodoro() {
   pomo.phase = 'focus';
   pomo.remainingSec = getPhaseDurationSec('focus');
   pomo.cycleCount = 0;
+  pomo.distractions = 0;
+  pomo.lastCompletedSessionId = '';
   pomo.selectedHabitId = '';
   pomo.habitAutoPicked = false;
   pomo.selectedGoalId = '';
@@ -193,6 +294,10 @@ export function resetPomodoro() {
   lastRenderedClock = '';
   lastRenderedPhase = '';
   lastRenderedRunning = null;
+  lastRenderedDistractions = -1;
+  showSessionNotePrompt(false);
+  const noteInput = document.getElementById('pomoSessionNoteInput');
+  if (noteInput) noteInput.value = '';
   setPopoverOpen(false);
   document.title = 'RitualFlow';
 }
@@ -201,6 +306,7 @@ export function startFocusForGoal(goalId) {
   stopTimer();
   pomo.phase = 'focus';
   pomo.remainingSec = getPhaseDurationSec('focus');
+  pomo.distractions = 0;
   pomo.selectedGoalId = goalId;
   renderPomodoroSelectors();
   startTimer();
@@ -213,6 +319,7 @@ export function renderPomodoroUI() {
   const cycles = document.getElementById('pomoCycles');
   const startBtn = document.getElementById('pomoStartBtn');
   const mobFocusLabel = document.getElementById('mobFocusLabel');
+  const distractionCountEl = document.getElementById('pomoDistractionCount');
 
   if (!badge || !clock) return;
 
@@ -237,7 +344,7 @@ export function renderPomodoroUI() {
   }
 
   const cycleKey = `${pomo.cycleCount}`;
-  if (cycleKey !== lastCycleRenderKey) {
+  if (cycleKey !== lastCycleRenderKey && cycles) {
     cycles.innerHTML = Array.from({ length: 4 }, (_, idx) => {
       const done = idx < pomo.cycleCount ? 'done' : '';
       return `<span class="cycle-dot ${done}"></span>`;
@@ -245,10 +352,16 @@ export function renderPomodoroUI() {
     lastCycleRenderKey = cycleKey;
   }
 
-  if (pomo.running !== lastRenderedRunning) {
+  if (pomo.running !== lastRenderedRunning && startBtn) {
     startBtn.textContent = pomo.running ? 'Pause' : 'Start';
     lastRenderedRunning = pomo.running;
   }
+
+  if (distractionCountEl && pomo.distractions !== lastRenderedDistractions) {
+    distractionCountEl.textContent = String(pomo.distractions);
+    lastRenderedDistractions = pomo.distractions;
+  }
+
   if (mobFocusLabel) {
     const label = pomo.running ? formatted : 'Focus';
     if (mobFocusLabel.textContent !== label) mobFocusLabel.textContent = label;
@@ -261,20 +374,27 @@ export function renderPomodoroUI() {
 export function renderPomodoroSelectors() {
   const presetEl = document.getElementById('pomoPreset');
   const autoStartEl = document.getElementById('pomoAutoStart');
+  const autoCompleteEl = document.getElementById('pomoAutoCompleteGoal');
+  const notifyEl = document.getElementById('pomoNotify');
+  const reminderEl = document.getElementById('pomoReminderToggle');
   const habitSel = document.getElementById('pomoHabitSelect');
   const goalSel = document.getElementById('pomoGoalSelect');
 
   if (!habitSel || !goalSel) return;
 
-  const savedPreset = store.state.settings?.pomoPreset;
+  const settings = store.state.settings || {};
+  const savedPreset = settings.pomoPreset;
   if (savedPreset && PRESETS[savedPreset] && !pomo.running && pomo.preset !== savedPreset) {
     pomo.preset = savedPreset;
     pomo.remainingSec = getPhaseDurationSec();
   }
-  pomo.autoStart = Boolean(store.state.settings?.autoStartBreak);
+  pomo.autoStart = Boolean(settings.autoStartBreak);
 
   if (presetEl && presetEl.value !== pomo.preset) presetEl.value = pomo.preset;
   if (autoStartEl && autoStartEl.checked !== pomo.autoStart) autoStartEl.checked = pomo.autoStart;
+  if (autoCompleteEl) autoCompleteEl.checked = Boolean(settings.pomoAutoCompleteGoal);
+  if (notifyEl) notifyEl.checked = settings.pomoNotify !== false;
+  if (reminderEl) reminderEl.checked = Boolean(settings.remindersEnabled);
 
   const activeHabits = store.state.habits.filter((h) => !h.archived);
   if (!pomo.habitAutoPicked && activeHabits.length > 0) {
@@ -328,6 +448,44 @@ export function setPopoverOpen(open) {
   toggleBtn.setAttribute('aria-expanded', String(open));
 }
 
+function saveSessionNote() {
+  const input = document.getElementById('pomoSessionNoteInput');
+  const saveDiaryEl = document.getElementById('pomoSaveToDiary');
+  const note = clampCodePoints(input?.value.trim() || '', MAX_SESSION_NOTE);
+  if (!note) {
+    showSessionNotePrompt(false);
+    return;
+  }
+  const sessionId = pomo.lastCompletedSessionId;
+  const shouldDiary = Boolean(saveDiaryEl?.checked);
+  const today = toDateKey();
+
+  mutateState((s) => {
+    const sessions = Array.isArray(s.focusSessions) ? s.focusSessions : [];
+    const target = sessionId ? sessions.find((fs) => fs.id === sessionId) : sessions[sessions.length - 1];
+    if (target) target.note = note;
+
+    if (shouldDiary) {
+      if (!Array.isArray(s.diaryNotes)) s.diaryNotes = [];
+      const linkedGoal = target?.goalId ? s.calendarGoals.find((g) => g.id === target.goalId) : null;
+      const linkedHabit = target?.habitId ? s.habits.find((h) => h.id === target.habitId) : null;
+      const label = linkedGoal?.title || linkedHabit?.name || 'Focus session';
+      const meta = target ? `${target.minutes}m · ${target.distractions} distractions` : 'Focus block';
+      s.diaryNotes.push({
+        id: uid('note'),
+        date: today,
+        title: `Focus: ${label}`,
+        body: `${meta}\n${note}`,
+        createdAt: new Date().toISOString()
+      });
+    }
+  });
+
+  if (input) input.value = '';
+  showSessionNotePrompt(false);
+  showToast(shouldDiary ? 'Session note saved to Focus & Diary.' : 'Session note saved.');
+}
+
 export function initPomodoro() {
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) syncClockFromWallTime();
@@ -355,16 +513,12 @@ export function initPomodoro() {
   });
 
   document.getElementById('pomoStartBtn')?.addEventListener('click', () => {
-    if (pomo.running) {
-      stopTimer();
-      renderPomodoroUI();
-    } else {
-      startTimer();
-    }
+    togglePomodoroTimer();
   });
 
   document.getElementById('pomoResetBtn')?.addEventListener('click', () => {
     stopTimer();
+    pomo.distractions = 0;
     pomo.remainingSec = getPhaseDurationSec();
     renderPomodoroUI();
   });
@@ -373,12 +527,30 @@ export function initPomodoro() {
     completePhase(false);
   });
 
+  document.getElementById('pomoDistractionBtn')?.addEventListener('click', () => {
+    if (!pomo.running || pomo.phase !== 'focus') {
+      showToast('Start a focus block to track distractions.');
+      return;
+    }
+    pomo.distractions = Math.min(99, pomo.distractions + 1);
+    renderPomodoroUI();
+  });
+
+  document.getElementById('pomoSaveNoteBtn')?.addEventListener('click', saveSessionNote);
+  document.getElementById('pomoSessionNoteInput')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      saveSessionNote();
+    }
+  });
+
   document.getElementById('pomoPreset')?.addEventListener('change', (e) => {
     const val = e.target.value;
     if (!PRESETS[val]) return;
     stopTimer();
     pomo.preset = val;
     pomo.phase = 'focus';
+    pomo.distractions = 0;
     pomo.remainingSec = getPhaseDurationSec('focus');
     mutateState((s) => {
       s.settings.pomoPreset = val;
@@ -400,6 +572,35 @@ export function initPomodoro() {
     mutateState((s) => {
       s.settings.autoStartBreak = pomo.autoStart;
     });
+  });
+
+  document.getElementById('pomoAutoCompleteGoal')?.addEventListener('change', (e) => {
+    const checked = e.target.checked;
+    mutateState((s) => {
+      s.settings.pomoAutoCompleteGoal = checked;
+    });
+  });
+
+  document.getElementById('pomoNotify')?.addEventListener('change', async (e) => {
+    const checked = e.target.checked;
+    mutateState((s) => {
+      s.settings.pomoNotify = checked;
+    });
+    if (checked) {
+      const perm = await requestNotificationPermission();
+      if (perm === 'denied') showToast('Notifications blocked in browser settings.');
+    }
+  });
+
+  document.getElementById('pomoReminderToggle')?.addEventListener('change', async (e) => {
+    const checked = e.target.checked;
+    mutateState((s) => {
+      s.settings.remindersEnabled = checked;
+    });
+    if (checked) {
+      const perm = await requestNotificationPermission();
+      if (perm === 'denied') showToast('In-app reminders on; desktop alerts blocked by browser.');
+    }
   });
 
   renderPomodoroUI();

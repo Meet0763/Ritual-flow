@@ -43,5 +43,9 @@ export const api = {
   createBackup: (label) =>
     request('/api/backups', { method: 'POST', body: { label } }),
   restoreBackup: (id) =>
-    request(`/api/backups/${id}/restore`, { method: 'POST' })
+    request(`/api/backups/${id}/restore`, { method: 'POST' }),
+
+  getIcalStatus: () => request('/api/ical/status'),
+  rotateIcalToken: () => request('/api/ical/token', { method: 'POST' }),
+  revokeIcalToken: () => request('/api/ical/token', { method: 'DELETE' })
 };

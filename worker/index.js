@@ -2,6 +2,7 @@ import {
   AUTO_BACKUP_INTERVAL_MS,
   COOKIE_NAME,
   createDefaultState,
+  ICAL_TOKEN_RE,
   isPlainObject,
   MAX_BACKUPS_PER_USER,
   MAX_JSON_BYTES,
@@ -13,11 +14,13 @@ import {
   sliceCodePoints,
   USERNAME_RE
 } from '../shared/validation.js';
+import { generateIcalFeed } from '../shared/ical.js';
 
 const PBKDF2_ITERATIONS = 100_000;
 const RATE_WINDOW_MS = 15 * 60 * 1000;
 const REGISTER_LIMIT = 10;
 const LOGIN_FAIL_LIMIT = 25;
+const ICAL_LIMIT = 120;
 const DUMMY_HASH = `pbkdf2$${PBKDF2_ITERATIONS}$${'0'.repeat(32)}$${'0'.repeat(64)}`;
 const SALT_HEX_RE = /^[0-9a-f]{32}$/i;
 const KEY_HEX_RE = /^[0-9a-f]{64}$/i;
@@ -771,6 +774,113 @@ export async function handleApiRequest(request, env, url) {
     const auth = await authenticateRequest(db, request, isHttps);
     if (auth.response) return auth.response;
     return jsonResponse({ error: 'Invalid backup ID.' }, 400, isHttps);
+  }
+
+  // --- iCal Feed Token Management (auth required) ---
+  if (pathname === '/api/ical/status' && method === 'GET') {
+    const auth = await authenticateRequest(db, request, isHttps);
+    if (auth.response) return auth.response;
+
+    const row = await db
+      .prepare('SELECT created_at AS createdAt FROM ical_tokens WHERE user_id = ?')
+      .bind(auth.user.id)
+      .first();
+
+    return jsonResponse(
+      { enabled: Boolean(row), createdAt: row ? row.createdAt : null },
+      200,
+      isHttps
+    );
+  }
+
+  if (pathname === '/api/ical/token' && method === 'POST') {
+    const auth = await authenticateRequest(db, request, isHttps);
+    if (auth.response) return auth.response;
+
+    const rawToken = randomTokenHex();
+    const tokenHash = await hashToken(rawToken);
+    const createdAt = new Date().toISOString();
+
+    await db
+      .prepare(`
+        INSERT INTO ical_tokens (user_id, token_hash, created_at)
+        VALUES (?, ?, ?)
+        ON CONFLICT(user_id) DO UPDATE SET
+          token_hash = excluded.token_hash,
+          created_at = excluded.created_at
+      `)
+      .bind(auth.user.id, tokenHash, createdAt)
+      .run();
+
+    return jsonResponse(
+      {
+        token: rawToken,
+        url: `${url.origin}/api/cal/${rawToken}.ics`,
+        createdAt
+      },
+      201,
+      isHttps
+    );
+  }
+
+  if (pathname === '/api/ical/token' && method === 'DELETE') {
+    const auth = await authenticateRequest(db, request, isHttps);
+    if (auth.response) return auth.response;
+
+    await db.prepare('DELETE FROM ical_tokens WHERE user_id = ?').bind(auth.user.id).run();
+    return jsonResponse({ ok: true }, 200, isHttps);
+  }
+
+  // --- Public Token-Auth iCal Feed (NO cookies set/read) ---
+  const icalMatch = pathname.match(/^\/api\/cal\/([^/]+)\.ics$/);
+  if (icalMatch && method === 'GET') {
+    const rawToken = icalMatch[1];
+    if (!ICAL_TOKEN_RE.test(rawToken)) {
+      return jsonResponse({ error: 'Not found.' }, 404, isHttps);
+    }
+
+    if (!disableRateLimit) {
+      const rl = await checkAndIncrementRateLimit(db, `ical:${getClientIp(request)}`, ICAL_LIMIT);
+      if (!rl.allowed) {
+        return jsonResponse(
+          { error: 'Too many calendar requests. Try again later.' },
+          429,
+          isHttps,
+          { 'Retry-After': String(rl.retryAfterSec) }
+        );
+      }
+    }
+
+    const tokenHash = await hashToken(rawToken);
+    const tokenRow = await db
+      .prepare('SELECT user_id FROM ical_tokens WHERE token_hash = ?')
+      .bind(tokenHash)
+      .first();
+
+    if (!tokenRow) {
+      return jsonResponse({ error: 'Not found.' }, 404, isHttps);
+    }
+
+    const stateRow = await db
+      .prepare('SELECT state_json FROM user_states WHERE user_id = ?')
+      .bind(tokenRow.user_id)
+      .first();
+
+    if (!stateRow) {
+      return jsonResponse({ error: 'Not found.' }, 404, isHttps);
+    }
+
+    const ics = generateIcalFeed(JSON.parse(stateRow.state_json));
+    return new Response(ics, {
+      status: 200,
+      headers: {
+        ...buildSecurityHeaders(isHttps),
+        'Content-Type': 'text/calendar; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+        'Content-Disposition': 'inline; filename="ritualflow.ics"'
+      }
+    });
   }
 
   return jsonResponse({ error: 'Not found.' }, 404, isHttps);

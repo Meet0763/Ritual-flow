@@ -7,16 +7,19 @@ import { APP_ROOT, createBackupSnapshot, purgeExpiredSessions } from './db.js';
 import {
   AUTO_BACKUP_INTERVAL_MS,
   createDefaultState,
+  ICAL_TOKEN_RE,
   isPlainObject,
   sanitizeIncomingState,
   sliceCodePoints
 } from '../shared/validation.js';
+import { generateIcalFeed } from '../shared/ical.js';
 import {
   clearSessionCookie,
   createSession,
   deleteSession,
   getRawSessionToken,
   hashPassword,
+  hashToken,
   PASSWORD_MAX_LEN,
   PASSWORD_MIN_LEN,
   requireAuth,
@@ -86,7 +89,19 @@ export function createApp(db) {
     getStateJson: db.prepare('SELECT state_json FROM user_states WHERE user_id = ?'),
     getBackupByIdForUser: db.prepare(
       'SELECT id, state_json FROM backups WHERE id = ? AND user_id = ?'
-    )
+    ),
+    getIcalStatus: db.prepare(
+      'SELECT created_at AS createdAt FROM ical_tokens WHERE user_id = ?'
+    ),
+    upsertIcalToken: db.prepare(`
+      INSERT INTO ical_tokens (user_id, token_hash, created_at)
+      VALUES (?, ?, ?)
+      ON CONFLICT(user_id) DO UPDATE SET
+        token_hash = excluded.token_hash,
+        created_at = excluded.created_at
+    `),
+    deleteIcalToken: db.prepare('DELETE FROM ical_tokens WHERE user_id = ?'),
+    findIcalOwnerByHash: db.prepare('SELECT user_id FROM ical_tokens WHERE token_hash = ?')
   };
 
   app.use(
@@ -147,6 +162,14 @@ export function createApp(db) {
     standardHeaders: true,
     legacyHeaders: false,
     message: { error: 'Too many authentication attempts. Try again later.' }
+  });
+
+  const icalLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: process.env.NODE_ENV === 'test' ? 1000 : 120,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Too many calendar requests. Try again later.' }
   });
 
   // --- Healthcheck ---
@@ -386,6 +409,57 @@ export function createApp(db) {
     }
 
     return res.json({ ok: true, ...restored });
+  });
+
+  // --- iCal Feed Token Management (auth required) ---
+  app.get('/api/ical/status', auth, (req, res) => {
+    const row = stmts.getIcalStatus.get(req.user.id);
+    return res.json({ enabled: Boolean(row), createdAt: row ? row.createdAt : null });
+  });
+
+  app.post('/api/ical/token', auth, (req, res) => {
+    const rawToken = crypto.randomBytes(32).toString('hex');
+    const tokenHash = hashToken(rawToken);
+    const createdAt = new Date().toISOString();
+
+    stmts.upsertIcalToken.run(req.user.id, tokenHash, createdAt);
+    const origin = `${req.protocol}://${req.get('host')}`;
+
+    return res.status(201).json({
+      token: rawToken,
+      url: `${origin}/api/cal/${rawToken}.ics`,
+      createdAt
+    });
+  });
+
+  app.delete('/api/ical/token', auth, (req, res) => {
+    stmts.deleteIcalToken.run(req.user.id);
+    return res.json({ ok: true });
+  });
+
+  // --- Public Token-Auth iCal Feed (NO cookies set/read) ---
+  app.get('/api/cal/:token.ics', icalLimiter, (req, res) => {
+    const rawToken = req.params.token;
+    if (typeof rawToken !== 'string' || !ICAL_TOKEN_RE.test(rawToken)) {
+      return res.status(404).json({ error: 'Not found.' });
+    }
+
+    const tokenRow = stmts.findIcalOwnerByHash.get(hashToken(rawToken));
+    if (!tokenRow) {
+      return res.status(404).json({ error: 'Not found.' });
+    }
+
+    const stateRow = stmts.getStateJson.get(tokenRow.user_id);
+    if (!stateRow) {
+      return res.status(404).json({ error: 'Not found.' });
+    }
+
+    const ics = generateIcalFeed(JSON.parse(stateRow.state_json));
+    res.setHeader('Content-Type', 'text/calendar; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Disposition', 'inline; filename="ritualflow.ics"');
+    return res.status(200).send(ics);
   });
 
   // Unknown API routes return JSON 404 instead of HTML
